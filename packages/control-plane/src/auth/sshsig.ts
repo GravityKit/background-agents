@@ -6,8 +6,14 @@ const ED25519_KEY_TYPE = new TextEncoder().encode("ssh-ed25519");
 const SSHSIG_VERSION = 1;
 const ARMOR_LINE_LENGTH = 70;
 
-export async function createGitSshSigSignedData(payload: Uint8Array): Promise<Uint8Array> {
-  const digest = new Uint8Array(await crypto.subtle.digest("SHA-512", payload));
+export async function createGitSshSigSignedData(
+  payload: Uint8Array
+): Promise<Uint8Array<ArrayBuffer>> {
+  const bytes: Uint8Array<ArrayBuffer> =
+    payload.buffer instanceof ArrayBuffer
+      ? new Uint8Array(payload.buffer, payload.byteOffset, payload.byteLength)
+      : new Uint8Array(payload);
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-512", bytes));
   return concatenate(
     SSHSIG_MAGIC,
     encodeSshString(GIT_NAMESPACE),
@@ -52,7 +58,7 @@ function encodeUint32(value: number): Uint8Array {
   return encoded;
 }
 
-function concatenate(...values: Uint8Array[]): Uint8Array {
+function concatenate(...values: Uint8Array[]): Uint8Array<ArrayBuffer> {
   const result = new Uint8Array(values.reduce((length, value) => length + value.length, 0));
   let offset = 0;
   for (const value of values) {

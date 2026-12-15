@@ -14,7 +14,7 @@ export interface ProviderAuthorizationCryptoContext {
   stateSchemaVersion: number;
 }
 
-function decodeBase64(value: string): Uint8Array {
+function decodeBase64(value: string): Uint8Array<ArrayBuffer> {
   return Uint8Array.from(atob(value), (character) => character.charCodeAt(0));
 }
 
@@ -32,7 +32,7 @@ async function importKey(keyBase64: string): Promise<CryptoKey> {
   return crypto.subtle.importKey("raw", key, ALGORITHM, false, ["encrypt", "decrypt"]);
 }
 
-function additionalData(context: ProviderAccountCryptoContext): Uint8Array {
+function additionalData(context: ProviderAccountCryptoContext): Uint8Array<ArrayBuffer> {
   return new TextEncoder().encode(
     JSON.stringify([
       FORMAT_VERSION,
@@ -43,7 +43,9 @@ function additionalData(context: ProviderAccountCryptoContext): Uint8Array {
   );
 }
 
-function authorizationAdditionalData(context: ProviderAuthorizationCryptoContext): Uint8Array {
+function authorizationAdditionalData(
+  context: ProviderAuthorizationCryptoContext
+): Uint8Array<ArrayBuffer> {
   return new TextEncoder().encode(
     JSON.stringify([
       FORMAT_VERSION,
@@ -58,7 +60,7 @@ function authorizationAdditionalData(context: ProviderAuthorizationCryptoContext
 async function encryptPayload(
   payload: unknown,
   encryptionKey: string,
-  aad: Uint8Array
+  aad: Uint8Array<ArrayBuffer>
 ): Promise<string> {
   const key = await importKey(encryptionKey);
   const iv = crypto.getRandomValues(new Uint8Array(IV_LENGTH));
@@ -75,7 +77,7 @@ async function encryptPayload(
 async function decryptPayload(
   encrypted: string,
   encryptionKey: string,
-  aad: Uint8Array,
+  aad: Uint8Array<ArrayBuffer>,
   payloadName: string
 ): Promise<unknown> {
   const [version, encodedIv, encodedCiphertext, extra] = encrypted.split(".");
