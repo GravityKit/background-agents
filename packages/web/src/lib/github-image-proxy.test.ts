@@ -75,6 +75,7 @@ describe("fetchSessionMediaForGitHubImageProxy", () => {
         path: "/internal/github-image-proxy/sessions/s1/media/a1",
         headers: { Range: "bytes=0-9" },
         traceId: "trace-1",
+        streamResponse: true,
       })
     );
   });

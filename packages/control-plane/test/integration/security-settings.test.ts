@@ -103,6 +103,18 @@ describe("GitHub image proxy media route", () => {
     return { sessionName, artifactId };
   }
 
+  // The caller contract: the web service's signature alone, with no browser session cookie.
+  async function fetchAsWebServiceWithoutSession(url: string): Promise<Response> {
+    return SELF.fetch(url, {
+      headers: await buildServiceAuthHeaders({
+        service: "web",
+        secret: "test-service-secret-web",
+        method: "GET",
+        url,
+      }),
+    });
+  }
+
   const proxyUrl = (sessionName: string, artifactId: string) =>
     `https://test.local/internal/github-image-proxy/sessions/${sessionName}/media/${artifactId}`;
 
@@ -118,7 +130,7 @@ describe("GitHub image proxy media route", () => {
     const { sessionName, artifactId } = await uploadScreenshot();
     await putSettings(true);
 
-    const response = await serviceFetch(proxyUrl(sessionName, artifactId));
+    const response = await fetchAsWebServiceWithoutSession(proxyUrl(sessionName, artifactId));
 
     expect(response.status).toBe(200);
     expect(response.headers.get("Content-Type")).toBe("image/png");
@@ -132,7 +144,9 @@ describe("GitHub image proxy media route", () => {
     const { sessionName } = await uploadScreenshot();
     await putSettings(true);
 
-    const response = await serviceFetch(proxyUrl(sessionName, "missing-artifact"));
+    const response = await fetchAsWebServiceWithoutSession(
+      proxyUrl(sessionName, "missing-artifact")
+    );
 
     expect(response.status).toBe(404);
   });

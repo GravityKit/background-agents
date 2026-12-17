@@ -42,8 +42,11 @@ export function SecuritySettingsPage() {
 }
 
 function MediaAccessSection({ settings }: { settings: SecuritySettings }) {
-  const [enabled, setEnabled] = useState(settings.githubImageProxyMediaEnabled);
+  // An unsaved choice is kept apart from the stored value, so a refresh shows what is stored
+  // unless the user has changed the switch.
+  const [draft, setDraft] = useState<boolean | null>(null);
   const [saving, setSaving] = useState(false);
+  const enabled = draft ?? settings.githubImageProxyMediaEnabled;
   const dirty = enabled !== settings.githubImageProxyMediaEnabled;
 
   const handleSave = async () => {
@@ -57,6 +60,7 @@ function MediaAccessSection({ settings }: { settings: SecuritySettings }) {
       });
       if (res.ok) {
         await mutate(SECURITY_SETTINGS_KEY);
+        setDraft(null);
         toast.success("Settings saved.");
       } else {
         const data = await res.json().catch(() => null);
@@ -91,7 +95,7 @@ function MediaAccessSection({ settings }: { settings: SecuritySettings }) {
         <Switch
           id="github-image-proxy-media"
           checked={enabled}
-          onCheckedChange={setEnabled}
+          onCheckedChange={setDraft}
           disabled={saving}
         />
       </div>

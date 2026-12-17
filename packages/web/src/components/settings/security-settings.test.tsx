@@ -62,6 +62,28 @@ describe("SecuritySettingsPage", () => {
     expect(mutateMock).toHaveBeenCalledWith("/api/security-settings");
   });
 
+  it("follows a refreshed stored value instead of keeping a stale switch", () => {
+    const { rerender } = render(<SecuritySettingsPage />);
+
+    swrState = { data: { githubImageProxyMediaEnabled: true }, isLoading: false };
+    rerender(<SecuritySettingsPage />);
+
+    expect(screen.getByRole("switch", { name: SWITCH_NAME })).toBeChecked();
+    expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+  });
+
+  it("keeps an unsaved edit through a refresh", async () => {
+    const user = userEvent.setup();
+    const { rerender } = render(<SecuritySettingsPage />);
+
+    await user.click(screen.getByRole("switch", { name: SWITCH_NAME }));
+    swrState = { data: { githubImageProxyMediaEnabled: false }, isLoading: false };
+    rerender(<SecuritySettingsPage />);
+
+    expect(screen.getByRole("switch", { name: SWITCH_NAME })).toBeChecked();
+    expect(screen.getByRole("button", { name: "Save" })).toBeEnabled();
+  });
+
   it("reflects a stored enabled setting", () => {
     swrState = { data: { githubImageProxyMediaEnabled: true }, isLoading: false };
 

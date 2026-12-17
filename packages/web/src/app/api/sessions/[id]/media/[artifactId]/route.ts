@@ -32,7 +32,14 @@ export async function GET(
     if (!response.ok) {
       const errorText = await response.text();
       console.error(`Failed to fetch media: ${errorText}`);
-      return NextResponse.json({ error: "Failed to fetch media" }, { status: response.status });
+      const errorHeaders = new Headers();
+      const contentRange = response.headers.get("Content-Range");
+      // A 416 reports the object size here, which the caller needs to retry with a valid range.
+      if (contentRange) errorHeaders.set("Content-Range", contentRange);
+      return NextResponse.json(
+        { error: "Failed to fetch media" },
+        { status: response.status, headers: errorHeaders }
+      );
     }
 
     // The proxy's copy is shared, so it must not be stored: turning the setting off takes effect

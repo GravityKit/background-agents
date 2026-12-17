@@ -242,6 +242,26 @@ describe("session media API route", () => {
       );
     });
 
+    it("keeps Content-Range on an unsatisfiable range so the caller can recover", async () => {
+      vi.mocked(fetchSessionMediaForGitHubImageProxy).mockResolvedValue(
+        Response.json(
+          { error: "Requested range is not satisfiable" },
+          { status: 416, headers: { "Content-Range": "bytes */10" } }
+        )
+      );
+
+      const response = await GET(
+        new Request("http://localhost/api/sessions/session-1/media/a1", {
+          headers: { ...camoHeaders, Range: "bytes=100-" },
+        }),
+        params
+      );
+
+      expect(response.status).toBe(416);
+      expect(response.headers.get("Content-Range")).toBe("bytes */10");
+      await expect(response.json()).resolves.toEqual({ error: "Failed to fetch media" });
+    });
+
     it("passes through the control plane's refusal when the setting is off", async () => {
       vi.mocked(fetchSessionMediaForGitHubImageProxy).mockResolvedValue(
         new Response("not found", { status: 404 })

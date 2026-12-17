@@ -32,5 +32,7 @@ export async function fetchSessionMediaForGitHubImageProxy(
     headers: init.range ? { Range: init.range } : undefined,
     traceId: correlation.traceId,
     correlationFields: getCorrelationLogFields(correlation),
+    // The body is returned to the caller unread; the header timeout must not outlive the headers.
+    streamResponse: true,
   });
 }
