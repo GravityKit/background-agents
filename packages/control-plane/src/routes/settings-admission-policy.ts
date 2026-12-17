@@ -180,8 +180,6 @@ async function putPolicy(request: Request, env: Env, _params: object, ctx: UserR
         return failure("admission_policy_forbidden", 403);
       case "conflict":
         return failure("admission_policy_conflict", 412);
-      case "unavailable":
-        return failure("admission_policy_unavailable", 503);
       default:
         return snapshotResponse(config, result.policy, hash);
     }

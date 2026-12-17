@@ -318,27 +318,25 @@ describe("runtime-managed admission", () => {
   });
 
   it.each([
-    ["missing singleton", null],
-    ["invalid JSON", { schema_version: 1, rules_json: "not-json" }],
-    [
-      "unsupported schema",
-      { schema_version: 2, rules_json: JSON.stringify(emptyAdmissionRules()) },
-    ],
-    ["database failure", new Error("no such table: workspace_admission_policy")],
+    ["invalid JSON", { value_json: "not-json" }],
+    ["invalid rules", { value_json: "{}" }],
+    ["invalid version", { value_json: JSON.stringify(emptyAdmissionRules()), version: 0 }],
+    ["database failure", new Error("no such table: workspace_settings")],
   ] as const)("translates a real store's %s failure before any claim", async (_name, value) => {
     vi.mocked(AdmissionPolicyStore.prototype.get).mockRestore();
     const row =
-      value === null || value instanceof Error
+      value instanceof Error
         ? value
         : {
-            revision: 0,
-            updated_at: null,
+            version: 1,
+            updated_at: 0,
             updated_by_user_id_snapshot: null,
             ...value,
           };
     const first =
       row instanceof Error ? vi.fn().mockRejectedValue(row) : vi.fn().mockResolvedValue(row);
-    const database = { prepare: vi.fn(() => ({ first })) } as unknown as D1Database;
+    const statement = { bind: () => statement, first };
+    const database = { prepare: vi.fn(() => statement) } as unknown as D1Database;
     createUserAuthRuntimeFromEnv({ ...githubEnv, ALLOWED_USERS: "octocat" }, database);
     await expect(githubResolver()(tokens)).rejects.toBeInstanceOf(AdmissionUnavailableError);
     expect(first).toHaveBeenCalledOnce();

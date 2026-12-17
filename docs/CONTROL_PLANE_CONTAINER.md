@@ -170,14 +170,15 @@ open `/api/settings/admission-policy` on the web app for the same snapshot, or y
 rules from the actual volume with the `operator_sql` helper above:
 
 ```bash
-operator_sql -e 'const { DatabaseSync } = require("node:sqlite"); const db = new DatabaseSync("/data/global.db", { readOnly: true }); console.log(JSON.stringify(db.prepare("SELECT revision, rules_json FROM workspace_admission_policy WHERE id = 1").get()))'
+operator_sql -e 'const { DatabaseSync } = require("node:sqlite"); const db = new DatabaseSync("/data/global.db", { readOnly: true }); console.log(JSON.stringify(db.prepare("SELECT version AS revision, value_json AS rules_json FROM workspace_settings WHERE setting_category = ? AND key = ?").get("security", "admission_rules")))'
 ```
 
-Both direct reads report the policy `revision`; record it with the copy. The copy contains managed
-rules only, not the deployment baseline. Separately read the serving container's admission
-configuration, normalize and union each baseline list with the managed list, and put that union in
-`.env` (or the AWS SSM source). Set unsafe mode false. Apply the reviewed configuration on current
-code; local Compose recreates the app with:
+Both direct reads report the policy `revision`; record it with the copy (`undefined` output means no
+managed rules were ever saved, revision 0). The copy contains managed rules only, not the deployment
+baseline. Separately read the serving container's admission configuration, normalize and union each
+baseline list with the managed list, and put that union in `.env` (or the AWS SSM source). Set
+unsafe mode false. Apply the reviewed configuration on current code; local Compose recreates the app
+with:
 
 ```bash
 docker compose up -d --build app

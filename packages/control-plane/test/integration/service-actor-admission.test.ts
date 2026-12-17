@@ -54,21 +54,28 @@ async function expectNoEnrollment(): Promise<void> {
   }
 }
 
-async function setManagedRules(rules: Partial<AdmissionRules>): Promise<void> {
+async function setManagedRulesJson(rulesJson: string): Promise<void> {
   await env.DB.prepare(
-    "UPDATE workspace_admission_policy SET rules_json = ?, revision = revision + 1 WHERE id = 1"
+    `INSERT INTO workspace_settings (setting_category, key, value_json, version, created_at, updated_at)
+    VALUES ('security', 'admission_rules', ?, 1, 1, 1)
+    ON CONFLICT (setting_category, key) DO UPDATE SET value_json = excluded.value_json,
+      version = workspace_settings.version + 1`
   )
-    .bind(JSON.stringify({ ...emptyAdmissionRules(), ...rules }))
+    .bind(rulesJson)
     .run();
+}
+
+async function setManagedRules(rules: Partial<AdmissionRules>): Promise<void> {
+  await setManagedRulesJson(JSON.stringify({ ...emptyAdmissionRules(), ...rules }));
+}
+
+/** A stored policy that cannot be read, which must fail admission closed. */
+async function corruptManagedRules(rulesJson = "corrupt"): Promise<void> {
+  await setManagedRulesJson(rulesJson);
 }
 
 beforeEach(async () => {
   await cleanD1Tables();
-  await env.DB.prepare(
-    "INSERT OR REPLACE INTO workspace_admission_policy (id, schema_version, revision, rules_json) VALUES (1, 1, 0, ?)"
-  )
-    .bind(JSON.stringify(emptyAdmissionRules()))
-    .run();
 });
 
 afterEach(() => vi.restoreAllMocks());
@@ -159,17 +166,28 @@ describe.each(["slack", "linear"] as const)("%s actor admission", (provider) => 
     await expectNoEnrollment();
   });
 
-  it.each(["missing", "corrupt"] as const)(
-    "fails closed on %s managed policy even with a deployment grant",
-    async (failure) => {
+  it("applies the empty default, with the deployment grant, while no managed policy is saved", async () => {
+    expect(
+      await env.DB.prepare("SELECT COUNT(*) AS count FROM workspace_settings").first()
+    ).toEqual({ count: 0 });
+    expect((await actorRequest(provider, { email: "ada@corp.test" })).status).toBe(204);
+    expect(
+      (
+        await actorRequest(
+          provider,
+          { email: "ada@elsewhere.test" },
+          {},
+          "/actors/me",
+          "other-actor"
+        )
+      ).status
+    ).toBe(403);
+  });
+
+  it("fails closed on a corrupt managed policy even with a deployment grant", async () => {
+    {
       const sensitiveValue = "private-policy-data";
-      if (failure === "missing") {
-        await env.DB.prepare("DELETE FROM workspace_admission_policy WHERE id = 1").run();
-      } else {
-        await env.DB.prepare("UPDATE workspace_admission_policy SET rules_json = ? WHERE id = 1")
-          .bind(sensitiveValue)
-          .run();
-      }
+      await corruptManagedRules(sensitiveValue);
       const response = await actorRequest(provider, { email: "ada@corp.test" });
       expect(response.status).toBe(503);
       expect(await response.json()).toEqual({
@@ -182,10 +200,10 @@ describe.each(["slack", "linear"] as const)("%s actor admission", (provider) => 
       ).all();
       expect(JSON.stringify(audit.results)).not.toContain(sensitiveValue);
     }
-  );
+  });
 
-  it("does not fall back to unsafe allow-all when the policy row is missing", async () => {
-    await env.DB.prepare("DELETE FROM workspace_admission_policy WHERE id = 1").run();
+  it("does not fall back to unsafe allow-all when the policy cannot be read", async () => {
+    await corruptManagedRules();
     const response = await actorRequest(
       provider,
       { email: "ada@corp.test" },
@@ -277,7 +295,7 @@ describe.each(["slack", "linear"] as const)("%s actor admission", (provider) => 
       } else {
         await env.DB.prepare("UPDATE users SET suspended_at = 1 WHERE id = ?").bind(user.id).run();
       }
-      await env.DB.prepare("DELETE FROM workspace_admission_policy WHERE id = 1").run();
+      await corruptManagedRules();
       const policyRead = vi.spyOn(AdmissionPolicyStore.prototype, "get");
 
       const response = await actorRequest(
@@ -326,7 +344,7 @@ describe.each(["slack", "linear"] as const)("%s actor admission", (provider) => 
   it("links a previously admitted user without reading an unavailable policy", async () => {
     const users = new UserStore(env.DB);
     const user = await users.createUser({ email: "ada@elsewhere.test", emailVerified: true });
-    await env.DB.prepare("DELETE FROM workspace_admission_policy WHERE id = 1").run();
+    await corruptManagedRules();
     const policyRead = vi.spyOn(AdmissionPolicyStore.prototype, "get");
     expect((await actorRequest(provider, { email: "ada@elsewhere.test" })).status).toBe(204);
     expect(await users.getIdentity(provider, "new-actor")).toMatchObject({ userId: user.id });
@@ -342,7 +360,7 @@ describe.each(["slack", "linear"] as const)("%s actor admission", (provider) => 
       },
       () => {}
     );
-    await env.DB.prepare("DELETE FROM workspace_admission_policy WHERE id = 1").run();
+    await corruptManagedRules();
     const policyRead = vi.spyOn(AdmissionPolicyStore.prototype, "get");
     expect((await actorRequest(provider, {})).status).toBe(204);
     expect(policyRead).not.toHaveBeenCalled();
@@ -385,7 +403,7 @@ describe("GitHub actor admission", () => {
       },
       () => {}
     );
-    await env.DB.prepare("DELETE FROM workspace_admission_policy WHERE id = 1").run();
+    await corruptManagedRules();
     const policyRead = vi.spyOn(AdmissionPolicyStore.prototype, "get");
     expect((await actorRequest("github", {})).status).toBe(204);
     expect(policyRead).not.toHaveBeenCalled();

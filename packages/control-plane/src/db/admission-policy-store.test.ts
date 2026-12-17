@@ -1,3 +1,6 @@
+import { copyFileSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath, URL as NodeURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -38,6 +41,14 @@ describe("AdmissionPolicyStore (Node SQLite)", () => {
   });
   afterEach(() => sqlite.close());
 
+  function seedRules(rulesJson: string) {
+    sqlite
+      .prepare(
+        "INSERT INTO workspace_settings (setting_category, key, value_json, version, created_at, updated_at) VALUES ('security', 'admission_rules', ?, 1, 1, 1)"
+      )
+      .run(rulesJson);
+  }
+
   function audit() {
     return sqlite
       .prepare(
@@ -46,24 +57,48 @@ describe("AdmissionPolicyStore (Node SQLite)", () => {
       .get() as { operation_result: string; reason_code: string; metadata_json: string };
   }
 
-  it("seeds an editable empty singleton and does not reseed on migration rerun", async () => {
+  it("reads the empty default until rules are saved, without seeding a row", async () => {
     expect(await store.get()).toEqual({
       rules: emptyAdmissionRules(),
-      rulesJson: JSON.stringify(emptyAdmissionRules()),
+      rulesJson: null,
       revision: 0,
       updatedAt: null,
       updatedByUserId: null,
     });
+    expect(sqlite.prepare("SELECT COUNT(*) AS n FROM workspace_settings").get()).toEqual({ n: 0 });
     expect(
       sqlite
-        .prepare(
-          "SELECT name FROM pragma_table_info('workspace_admission_policy') WHERE name = 'writes_frozen'"
-        )
+        .prepare("SELECT name FROM sqlite_master WHERE name = 'workspace_admission_policy'")
         .get()
     ).toBeUndefined();
     expect((await store.replace({ ...input, before: await store.get() })).status).toBe("applied");
     expect(applyMigrations(sqlite, migrations)).toEqual([]);
-    expect((await store.get()).revision).toBe(1);
+    expect(await store.get()).toMatchObject({
+      rules: input.rules,
+      rulesJson: JSON.stringify(input.rules),
+      revision: 1,
+      updatedAt: 100,
+      updatedByUserId: "actor",
+    });
+  });
+
+  it("treats saving the default rules over the default as a no-op that stores nothing", async () => {
+    expect(
+      (
+        await store.replace({
+          ...input,
+          before: await store.get(),
+          rules: emptyAdmissionRules(),
+        })
+      ).status
+    ).toBe("no_op");
+    expect((await store.get()).revision).toBe(0);
+    expect(JSON.parse(audit().metadata_json)).toMatchObject({
+      currentRevision: 0,
+      resultRevision: 0,
+      before: emptyAdmissionRules(),
+      after: emptyAdmissionRules(),
+    });
   });
 
   it("atomically applies CAS, canonical no-ops, and stale rejections with audit metadata", async () => {
@@ -169,24 +204,30 @@ describe("AdmissionPolicyStore (Node SQLite)", () => {
     }
   );
 
-  it.each(["revision", "raw-json", "metadata"])(
+  it.each(["created", "revision", "raw-json", "metadata"])(
     "rejects a concurrent %s change inside the batch",
     async (change) => {
       const racingStore = new AdmissionPolicyStore({
         prepare: db.prepare.bind(db),
         batch<T>(statements: SqlStatement[]) {
-          if (change === "revision")
-            sqlite.exec("UPDATE workspace_admission_policy SET revision = 1");
+          if (change === "created") seedRules(JSON.stringify(emptyAdmissionRules()));
+          if (change === "revision") sqlite.exec("UPDATE workspace_settings SET version = 2");
           if (change === "raw-json")
-            sqlite.exec("UPDATE workspace_admission_policy SET rules_json = ' ' || rules_json");
-          if (change === "metadata")
-            sqlite.exec("UPDATE workspace_admission_policy SET updated_at = 99");
+            sqlite.exec("UPDATE workspace_settings SET value_json = ' ' || value_json");
+          if (change === "metadata") sqlite.exec("UPDATE workspace_settings SET updated_at = 99");
           return db.batch<T>(statements);
         },
       });
-      expect((await racingStore.replace({ ...input, before: await store.get() })).status).toBe(
-        "conflict"
-      );
+      if (change !== "created") seedRules(JSON.stringify(emptyAdmissionRules()));
+      expect(
+        (
+          await racingStore.replace({
+            ...input,
+            before: await store.get(),
+            expectedRevision: change === "created" ? 0 : 1,
+          })
+        ).status
+      ).toBe("conflict");
       expect((await store.get()).rules).toEqual(emptyAdmissionRules());
     }
   );
@@ -204,7 +245,7 @@ describe("AdmissionPolicyStore (Node SQLite)", () => {
 
   it("never reconciles a future expected revision with a newer row after the caller's read", async () => {
     const before = await store.get();
-    sqlite.exec("UPDATE workspace_admission_policy SET revision = 1");
+    seedRules(JSON.stringify(emptyAdmissionRules()));
     expect((await store.replace({ ...input, before, expectedRevision: 1 })).status).toBe(
       "conflict"
     );
@@ -212,9 +253,9 @@ describe("AdmissionPolicyStore (Node SQLite)", () => {
     expect(audit().operation_result).toBe("rejected");
   });
 
-  it("rolls back the audit if the policy update fails", async () => {
+  it("rolls back the audit if the policy write fails", async () => {
     sqlite.exec(
-      "CREATE TRIGGER fail_policy_write BEFORE UPDATE ON workspace_admission_policy BEGIN SELECT RAISE(ABORT, 'write unavailable'); END"
+      "CREATE TRIGGER fail_policy_write BEFORE INSERT ON workspace_settings BEGIN SELECT RAISE(ABORT, 'write unavailable'); END"
     );
     await expect(store.replace({ ...input, before: await store.get() })).rejects.toThrow(
       "write unavailable"
@@ -223,19 +264,47 @@ describe("AdmissionPolicyStore (Node SQLite)", () => {
     expect(audit()).toBeUndefined();
   });
 
-  it.each(["missing", "json", "shape", "version"])(
+  it.each(["json", "shape", "version"])(
     "fails closed for %s persisted state",
     async (corruption) => {
-      if (corruption === "missing") sqlite.exec("DELETE FROM workspace_admission_policy");
-      if (corruption === "json")
-        sqlite.exec("UPDATE workspace_admission_policy SET rules_json = 'broken'");
-      if (corruption === "shape")
-        sqlite.exec("UPDATE workspace_admission_policy SET rules_json = '{}'");
+      seedRules(JSON.stringify(emptyAdmissionRules()));
+      if (corruption === "json") sqlite.exec("UPDATE workspace_settings SET value_json = 'broken'");
+      if (corruption === "shape") sqlite.exec("UPDATE workspace_settings SET value_json = '{}'");
       if (corruption === "version")
         sqlite.exec(
-          "PRAGMA ignore_check_constraints = ON; UPDATE workspace_admission_policy SET schema_version = 2"
+          "PRAGMA ignore_check_constraints = ON; UPDATE workspace_settings SET version = 0"
         );
       await expect(store.get()).rejects.toThrow();
     }
   );
+
+  it("carries an edited policy into the settings table, keeping its revision", () => {
+    const before0115 = mkdtempSync(join(tmpdir(), "migrations-"));
+    for (const name of readdirSync(migrations))
+      if (name < "0115") copyFileSync(join(migrations, name), join(before0115, name));
+    const old = new DatabaseSync(":memory:");
+    try {
+      applyMigrations(old, before0115);
+      old.exec(
+        `UPDATE workspace_admission_policy SET revision = 4, updated_at = 50,
+           updated_by_user_id_snapshot = 'editor', rules_json = '{"allowedGitHubUsers":["octocat"],"allowedEmails":[],"allowedEmailDomains":[],"allowedGitHubOrganizations":[]}'`
+      );
+      applyMigrations(old, migrations);
+      expect(old.prepare("SELECT * FROM workspace_settings").all()).toEqual([
+        {
+          setting_category: "security",
+          key: "admission_rules",
+          value_json:
+            '{"allowedGitHubUsers":["octocat"],"allowedEmails":[],"allowedEmailDomains":[],"allowedGitHubOrganizations":[]}',
+          version: 4,
+          created_at: 50,
+          updated_at: 50,
+          updated_by_user_id_snapshot: "editor",
+        },
+      ]);
+    } finally {
+      old.close();
+      rmSync(before0115, { recursive: true });
+    }
+  });
 });

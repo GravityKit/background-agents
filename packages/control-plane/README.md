@@ -660,11 +660,14 @@ Automations:
   firing-time repository snapshot (`repo_owner/repo_name/repo_id/base_branch`) and the session
   linkage. Firing keys live on the invocation, not the run.
 
-Sign-in rules:
+Workspace settings (migration 0115):
 
-- `workspace_admission_policy`: the single row of managed sign-in rules (`rules_json`, `revision`,
-  `updated_at`, `updated_by_user_id_snapshot`), added in migration 0093. Migration 0094 dropped its
-  `writes_frozen` column.
+- `workspace_settings`: one row per setting, keyed by `(setting_category, key)`, holding a JSON
+  `value_json`, a row `version` (starts at 1, advances on every change), `created_at`, `updated_at`,
+  and `updated_by_user_id_snapshot`. A setting with no row reads as the default its definition names
+  (version 0); see `src/db/workspace-setting-definitions.ts` and `WorkspaceSettingsStore`.
+- `security` / `admission_rules`: the managed sign-in rules. This replaced the single-row
+  `workspace_admission_policy` table (migrations 0093 and 0094), which 0115 migrated and dropped.
 
 Managed MCP (migration 0095):
 

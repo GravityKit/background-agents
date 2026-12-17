@@ -107,32 +107,14 @@ export const admissionRulesSchema = z
     `At most ${MAX_MANAGED_ADMISSION_RULES} managed rules are allowed`
   );
 
-const storedAdmissionPolicySchema = z.object({
-  schema_version: z.literal(1),
-  revision: z.number().int().nonnegative().safe(),
-  rules_json: z.string(),
-  updated_at: z.number().int().nonnegative().safe().nullable(),
-  updated_by_user_id_snapshot: z.string().min(1).nullable(),
-});
-
 export interface StoredAdmissionPolicy {
   rules: AdmissionRules;
-  rulesJson: string;
+  /** The stored JSON as written, for exact preimage fences; null while the empty default applies. */
+  rulesJson: string | null;
+  /** Zero until managed rules are first saved. */
   revision: number;
   updatedAt: number | null;
   updatedByUserId: string | null;
-}
-
-/** Keep the original JSON for exact preimage fences, alongside normalized validated rules. */
-export function parseStoredAdmissionPolicy(value: unknown): StoredAdmissionPolicy {
-  const row = storedAdmissionPolicySchema.parse(value);
-  return {
-    rules: admissionRulesSchema.parse(JSON.parse(row.rules_json)),
-    rulesJson: row.rules_json,
-    revision: row.revision,
-    updatedAt: row.updated_at,
-    updatedByUserId: row.updated_by_user_id_snapshot,
-  };
 }
 
 export const admissionPolicySnapshotSchema = z.strictObject({

@@ -67,7 +67,7 @@ beforeEach(() => {
   } as Env;
   policy = {
     rules: emptyAdmissionRules(),
-    rulesJson: JSON.stringify(emptyAdmissionRules()),
+    rulesJson: null,
     revision: 0,
     updatedAt: null,
     updatedByUserId: null,
@@ -314,7 +314,6 @@ describe("admission policy settings routes", () => {
 
   it.each([
     ["actor_authorization_changed", 403],
-    ["unavailable", 503],
     ["no_op", 200],
   ] as const)("maps transactional %s to %i", async (status, expectedStatus) => {
     const { etag } = await snapshot();

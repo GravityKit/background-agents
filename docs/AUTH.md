@@ -88,9 +88,12 @@ are empty**. Nonempty managed or deployment rules keep it dormant. Whenever the 
 editor is read-only and the server rejects mutations. To enable secure editing, deploy a recovery
 baseline and disable unsafe mode together, then verify that account's login/role.
 
-Migration `0093_workspace_admission_policy.sql` seeds empty managed rules at revision zero. Owners
-and Administrators can edit them as soon as the backend serves the settings routes. The frontend may
-deploy independently first; missing backend routes show unavailable.
+Managed rules are the `security` / `admission_rules` row of the generic `workspace_settings` table
+(see [Workspace settings](#workspace-settings)). While no row exists the rules are empty at revision
+zero, so a fresh deployment needs no seed. Owners and Administrators can edit them as soon as the
+backend serves the settings routes. The frontend may deploy independently first; missing backend
+routes show unavailable. Migration `0115_workspace_settings.sql` carries an edited policy over from
+the retired `workspace_admission_policy` table (keeping its revision) and then drops that table.
 
 ### Policy Safety and Audit
 
@@ -111,9 +114,10 @@ not another full requested rule document. The 50-rule limit keeps normal before/
 and are visible to authorized `workspace.audit.read` holders.
 
 Each admission evaluation reads the current SQL policy; cached auth runtimes do not cache managed
-rules. An evaluation already holding an older snapshot may finish under it. A missing, malformed, or
-unreadable policy fails admission closed even for a deployment-matching recovery account. There is
-no environment-only or unsafe-mode fallback on database failure.
+rules. An evaluation already holding an older snapshot may finish under it. No saved row means the
+empty default, which leaves only the deployment baseline. A malformed or unreadable policy fails
+admission closed even for a deployment-matching recovery account. There is no environment-only or
+unsafe-mode fallback on database failure.
 
 ### Authentication Time Budgets
 
@@ -139,9 +143,9 @@ Creating a new user through a bot also requires admission against the effective 
 and SQL-managed rules. Slack and Linear must provide an attested email matching an effective exact
 email or domain rule: `ALLOWED_EMAILS` / `ALLOWED_EMAIL_DOMAINS` plus their settings-managed
 counterparts. New-account admission reads the current managed policy; an unreadable or malformed
-policy fails closed, not back to deployment-only rules. Unsafe allow-all applies only when all four
-effective lists across both sources are empty. It does not waive Slack/Linear's attested-email
-requirement.
+policy fails closed, not back to deployment-only rules (a policy that was never saved is the empty
+default). Unsafe allow-all applies only when all four effective lists across both sources are empty.
+It does not waive Slack/Linear's attested-email requirement.
 
 Bots cannot prove GitHub username or organization rules; people admitted by those rules must sign in
 on the web first and use the matching account email in Slack or Linear. GitHub bot profile emails
@@ -769,6 +773,27 @@ ownership administration or suspension. Its result-bearing SQL runner uses
 `wrangler d1 execute --remote --command ... --json` for remote D1 rather than file import; SQLite
 writes use `BEGIN IMMEDIATE`. Mutation and audit proof are performed together.
 
+### Workspace Settings
+
+Workspace-wide settings that an Owner or Administrator can change live in one generic table,
+`workspace_settings`, instead of a table per feature. A row is one setting, addressed by
+`(setting_category, key)`, with a JSON `value_json` whose shape belongs to the code that owns the
+setting, a `version`, `created_at`/`updated_at`, and `updated_by_user_id_snapshot`. A new setting is
+a new key, so it needs no migration.
+
+- **Implicit defaults.** Every setting is declared in
+  `packages/control-plane/src/db/workspace-setting-definitions.ts` with its category, key, value
+  schema, and default. Reading a setting that has no row returns its default at version 0; rows are
+  only written by an edit, so a fresh deployment holds none. A row that fails its schema is an error
+  (callers decide how to fail), never a silent reset to the default.
+- **Versions.** The first write creates the row at version 1 and each later change adds one. A
+  writer names the version it read (0 for the default); a mismatch changes nothing. Writers that
+  must audit the change compose `upsertWorkspaceSetting` with a guard inside the same `batch`, as
+  the sign-in allowlist does.
+- **Scope.** Workspace-wide configuration only: not secrets, and not per-user preferences.
+
+Current settings: `security` / `admission_rules` (the managed sign-in rules above).
+
 ### Rollback and Recovery
 
 Rolling back to old code that ignores managed rules drops every managed grant. Before such a
@@ -782,24 +807,28 @@ rules from the database:
 
 ```bash
 npx wrangler d1 execute <D1-name> --remote --json \
-  --command "SELECT revision, rules_json FROM workspace_admission_policy WHERE id = 1"
+  --command "SELECT version AS revision, value_json AS rules_json FROM workspace_settings WHERE setting_category = 'security' AND key = 'admission_rules'"
 ```
 
-Both direct reads report the policy `revision`; record it with the copy. The copy does not include
-the deployment baseline: separately retrieve the actual serving baseline, normalize and union each
-list with the managed rules, and deploy that complete union with unsafe mode false. Verify the
-deployed union, provider compatibility, and intended login eligibility. Immediately before old-code
-rollback, reload Settings (or repeat the direct read) and confirm the managed rules, any recorded
-revision, and the deployed union are unchanged. Stop if anything drifted.
+Both direct reads report the policy `revision`; record it with the copy. An empty result means no
+managed rules have been saved (revision 0). The copy does not include the deployment baseline:
+separately retrieve the actual serving baseline, normalize and union each list with the managed
+rules, and deploy that complete union with unsafe mode false. Verify the deployed union, provider
+compatibility, and intended login eligibility. Immediately before old-code rollback, reload Settings
+(or repeat the direct read) and confirm the managed rules, any recorded revision, and the deployed
+union are unchanged. Stop if anything drifted.
 
-Only after those checks should old code serve traffic. Retain the policy table and audit history. A
-frontend-only rollback leaves backend enforcement intact; restore a compatible editor to change
-managed rules.
+Only after those checks should old code serve traffic. Retain the `workspace_settings` table and
+audit history. Code from before migration `0115` reads the dropped `workspace_admission_policy`
+table, so it fails admission closed against a migrated database until the old table is restored from
+a backup. A frontend-only rollback leaves backend enforcement intact; restore a compatible editor to
+change managed rules.
 
 For a policy mistake, deploy a known valid recovery email in the baseline with unsafe mode false,
 then verify login and active administrative role. A corrupted/unavailable policy needs database
-repair or restore first. Do not delete the singleton or enable allow-all as recovery. Baseline
-copies added for rollback remain until deliberately removed by a later reviewed deployment.
+repair or restore first. Do not delete the `admission_rules` row to "reset" it (that silently drops
+every managed grant) or enable allow-all as recovery. Baseline copies added for rollback remain
+until deliberately removed by a later reviewed deployment.
 
 See [container operations](CONTROL_PLANE_CONTAINER.md#sign-in-allowlist-operations) for access to
 the actual SQLite volume. These procedures are not claims that rollout or live-provider verification

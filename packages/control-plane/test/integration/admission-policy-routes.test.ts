@@ -11,16 +11,6 @@ import { routeRequest, serviceRequestHeaders, type ServiceRequestInit } from "./
 
 const url = "https://cp.test/settings/admission-policy";
 
-async function resetPolicy() {
-  await env.DB.prepare(
-    `UPDATE workspace_admission_policy
-    SET schema_version = 1, revision = 0, rules_json = ?, updated_at = NULL,
-        updated_by_user_id_snapshot = NULL WHERE id = 1`
-  )
-    .bind(JSON.stringify(emptyAdmissionRules()))
-    .run();
-}
-
 async function request(init?: ServiceRequestInit, overrides: Partial<WorkerBindings> = {}) {
   const headers = await serviceRequestHeaders(url, init);
   const executionCtx = createExecutionContext();
@@ -40,12 +30,10 @@ async function request(init?: ServiceRequestInit, overrides: Partial<WorkerBindi
 
 beforeEach(async () => {
   await cleanD1Tables();
-  await resetPolicy();
 });
 afterEach(async () => {
   vi.restoreAllMocks();
   await env.DB.exec("DROP TRIGGER IF EXISTS fail_admission_route_audit");
-  await resetPolicy();
   await cleanD1Tables();
 });
 
@@ -62,7 +50,11 @@ describe("authenticated admission policy routes (D1)", () => {
       .spyOn(AdmissionPolicyStore.prototype, "get")
       .mockImplementationOnce(async function (this: AdmissionPolicyStore) {
         const before = await get.call(this);
-        await env.DB.exec("UPDATE workspace_admission_policy SET revision = 1");
+        await env.DB.prepare(
+          "INSERT INTO workspace_settings (setting_category, key, value_json, version, created_at, updated_at) VALUES ('security', 'admission_rules', ?, 1, 1, 1)"
+        )
+          .bind(JSON.stringify(emptyAdmissionRules()))
+          .run();
         return before;
       });
     const response = await request(
@@ -79,8 +71,8 @@ describe("authenticated admission policy routes (D1)", () => {
     expect(response.status).toBe(412);
     expect(read).toHaveBeenCalledTimes(1);
     expect(
-      await env.DB.prepare("SELECT revision, rules_json FROM workspace_admission_policy").first()
-    ).toEqual({ revision: 1, rules_json: JSON.stringify(emptyAdmissionRules()) });
+      await env.DB.prepare("SELECT version, value_json FROM workspace_settings").first()
+    ).toEqual({ version: 1, value_json: JSON.stringify(emptyAdmissionRules()) });
     expect(
       await env.DB.prepare(
         "SELECT operation_result, reason_code FROM authorization_audit_events WHERE action = 'workspace.admission_policy_updated'"
@@ -177,9 +169,9 @@ describe("authenticated admission policy routes (D1)", () => {
       expect(response.status).toBe(403);
       await expect(response.json()).resolves.toMatchObject({ code: "admission_policy_forbidden" });
     }
-    expect(await env.DB.prepare("SELECT revision FROM workspace_admission_policy").first()).toEqual(
-      { revision: 0 }
-    );
+    expect(
+      await env.DB.prepare("SELECT COUNT(*) AS count FROM workspace_settings").first()
+    ).toEqual({ count: 0 });
     expect(
       await env.DB.prepare(
         "SELECT id FROM authorization_audit_events WHERE action = 'workspace.admission_policy_updated'"
@@ -205,9 +197,9 @@ describe("authenticated admission policy routes (D1)", () => {
     await expect(response.json()).resolves.toMatchObject({
       code: "admission_policy_unsafe_allow_all",
     });
-    expect(await env.DB.prepare("SELECT revision FROM workspace_admission_policy").first()).toEqual(
-      { revision: 0 }
-    );
+    expect(
+      await env.DB.prepare("SELECT COUNT(*) AS count FROM workspace_settings").first()
+    ).toEqual({ count: 0 });
     expect(
       await env.DB.prepare(
         "SELECT id FROM authorization_audit_events WHERE action = 'workspace.admission_policy_updated'"

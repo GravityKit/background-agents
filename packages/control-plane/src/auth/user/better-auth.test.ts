@@ -144,7 +144,9 @@ describe("Better Auth internal account lookups", () => {
         fileURLToPath(new NodeURL("../../../../../terraform/d1/migrations", import.meta.url))
       );
       await database
-        .prepare("UPDATE workspace_admission_policy SET rules_json = ? WHERE id = 1")
+        .prepare(
+          "INSERT INTO workspace_settings (setting_category, key, value_json, version, created_at, updated_at) VALUES ('security', 'admission_rules', ?, 1, 1, 1)"
+        )
         .bind(JSON.stringify({ ...emptyAdmissionRules(), allowedGitHubUsers: ["octocat"] }))
         .run();
       const policyRead = vi.spyOn(AdmissionPolicyStore.prototype, "get");
@@ -206,12 +208,16 @@ describe("Better Auth internal account lookups", () => {
         if (failure === "admission") {
           await database
             .prepare(
-              "UPDATE workspace_admission_policy SET rules_json = ?, revision = revision + 1 WHERE id = 1"
+              "UPDATE workspace_settings SET value_json = ?, version = version + 1 WHERE setting_category = 'security' AND key = 'admission_rules'"
             )
             .bind(JSON.stringify(emptyAdmissionRules()))
             .run();
         } else if (failure === "unavailable") {
-          await database.prepare("DELETE FROM workspace_admission_policy WHERE id = 1").run();
+          await database
+            .prepare(
+              "UPDATE workspace_settings SET value_json = 'broken' WHERE setting_category = 'security' AND key = 'admission_rules'"
+            )
+            .run();
         }
 
         const sessionCookie = (callback.headers as Headers & { getSetCookie(): string[] })

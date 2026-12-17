@@ -86,6 +86,7 @@ export async function cleanD1TablesWithoutProviders(): Promise<void> {
     DELETE FROM personal_access_tokens;
     UPDATE workspace_personal_access_token_policy SET enabled = 1, mcp_enabled = 1, oauth_enabled = 1, max_lifetime_days = NULL, allowed_permissions_json = NULL, oauth_client_ids_json = NULL, revision = 0, updated_at = NULL, updated_by_user_id_snapshot = NULL;
     DELETE FROM users;
+    DELETE FROM workspace_settings;
     DELETE FROM image_builds;
     DELETE FROM environment_secrets;
     DELETE FROM environment_repositories;
