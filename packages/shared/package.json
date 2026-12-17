@@ -98,6 +98,10 @@
       "import": "./dist/types/commit-signing.js",
       "types": "./dist/types/commit-signing.d.ts"
     },
+    "./types/security-settings": {
+      "import": "./dist/types/security-settings.js",
+      "types": "./dist/types/security-settings.d.ts"
+    },
     "./types/environments": {
       "import": "./dist/types/environments.js",
       "types": "./dist/types/environments.d.ts"

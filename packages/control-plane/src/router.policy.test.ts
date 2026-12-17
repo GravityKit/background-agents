@@ -63,11 +63,11 @@ describe("route policy table", () => {
   });
 
   it("publishes the complete canonical route catalog", () => {
-    expect(routes).toHaveLength(279);
+    expect(routes).toHaveLength(282);
 
     const paths = routes.map((route) => route.path);
-    expect(new Set(paths).size).toBe(215);
-    expect(new Set(routes.map((route) => `${route.method}:${route.path}`)).size).toBe(279);
+    expect(new Set(paths).size).toBe(217);
+    expect(new Set(routes.map((route) => `${route.method}:${route.path}`)).size).toBe(282);
     expect(routeFor("POST", "/sessions/session-1/sandbox-bootstrap")).toMatchObject({
       authentication: { kind: "handler-authenticated" },
       supportedScmProviders: "all",
@@ -630,6 +630,9 @@ describe("route policy table", () => {
     ["POST", "/image-builds/build-failed", "handler-authenticated"],
     ["GET", "/api/auth/get-session", "web-service"],
     ["GET", "/internal/auth/sign-in-providers", "web-service"],
+    ["GET", "/internal/github-image-proxy/sessions/session-1/media/artifact-1", "web-service"],
+    ["GET", "/security-settings", "user"],
+    ["PUT", "/security-settings", "user"],
     ["GET", "/model-provider-accounts", "user"],
     ["POST", "/model-provider-accounts", "user"],
     ["POST", "/model-provider-accounts/openai/device-authorizations", "user"],

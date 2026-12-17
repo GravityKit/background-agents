@@ -1,5 +1,9 @@
 import { NextResponse } from "next/server";
 import { controlPlaneUserFetch } from "@/lib/control-plane";
+import {
+  fetchSessionMediaForGitHubImageProxy,
+  isGitHubImageProxyRequest,
+} from "@/lib/github-image-proxy";
 
 const ARTIFACT_ID_PATTERN = /^[A-Za-z0-9-]+$/;
 const SESSION_ID_PATTERN = /^[A-Za-z0-9-]+$/;
@@ -19,19 +23,25 @@ export async function GET(
   try {
     const range = request.headers.get("Range");
     const mediaPath = `/sessions/${sessionId}/media/${artifactId}`;
-    const response = range
-      ? await controlPlaneUserFetch(mediaPath, { headers: { Range: range } })
-      : await controlPlaneUserFetch(mediaPath);
+    const viaImageProxy = isGitHubImageProxyRequest(request.headers);
+    const response = viaImageProxy
+      ? await fetchSessionMediaForGitHubImageProxy(mediaPath, { range })
+      : range
+        ? await controlPlaneUserFetch(mediaPath, { headers: { Range: range } })
+        : await controlPlaneUserFetch(mediaPath);
     if (!response.ok) {
       const errorText = await response.text();
       console.error(`Failed to fetch media: ${errorText}`);
       return NextResponse.json({ error: "Failed to fetch media" }, { status: response.status });
     }
 
-    const headers = new Headers({
-      "Cache-Control": "private, no-store",
-      Vary: "Cookie",
-    });
+    // The proxy's copy is shared, so it must not be stored: turning the setting off takes effect
+    // on the next fetch.
+    const headers = new Headers(
+      viaImageProxy
+        ? { "Cache-Control": "no-store" }
+        : { "Cache-Control": "private, no-store", Vary: "Cookie" }
+    );
 
     for (const headerName of ["Content-Type", "Content-Range", "Accept-Ranges", "ETag"]) {
       const headerValue = response.headers.get(headerName);

@@ -71,6 +71,7 @@ export const PERMISSION_IDS = [
   "repositories.settings.manage",
   "repositories.use",
   "scm_settings.manage",
+  "security_settings.manage",
   "sessions.bulk_archive",
   "sessions.collaborate",
   "sessions.create",

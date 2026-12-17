@@ -1,5 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import type * as GitHubImageProxyModule from "@/lib/github-image-proxy";
+
 vi.mock("@/lib/server-auth-session", () => ({
   getServerAuthSession: vi.fn(),
 }));
@@ -8,6 +10,12 @@ vi.mock("@/lib/control-plane", () => ({
   controlPlaneUserFetch: vi.fn(),
 }));
 
+vi.mock("@/lib/github-image-proxy", async (importOriginal) => ({
+  ...(await importOriginal<typeof GitHubImageProxyModule>()),
+  fetchSessionMediaForGitHubImageProxy: vi.fn(),
+}));
+
+import { fetchSessionMediaForGitHubImageProxy } from "@/lib/github-image-proxy";
 import { getServerAuthSession } from "@/lib/server-auth-session";
 import { controlPlaneUserFetch } from "@/lib/control-plane";
 import { GET } from "./route";
@@ -185,5 +193,82 @@ describe("session media API route", () => {
 
     expect(response.status).toBe(500);
     await expect(response.json()).resolves.toEqual({ error: "Failed to fetch media" });
+  });
+
+  describe("GitHub image proxy requests", () => {
+    const camoHeaders = {
+      "User-Agent": "github-camo (a43d42b9)",
+      Via: "HTTP/1.1 github-camo (a43d42b9)",
+    };
+    const params = { params: Promise.resolve({ id: "session-1", artifactId: "artifact-1" }) };
+
+    it("serves media without a user session and without caching", async () => {
+      vi.mocked(fetchSessionMediaForGitHubImageProxy).mockResolvedValue(
+        new Response(Uint8Array.from([0x89, 0x50, 0x4e, 0x47]), {
+          headers: { "Content-Type": "image/png" },
+        })
+      );
+
+      const response = await GET(
+        new Request("http://localhost/api/sessions/session-1/media/a1", { headers: camoHeaders }),
+        params
+      );
+
+      expect(fetchSessionMediaForGitHubImageProxy).toHaveBeenCalledWith(
+        "/sessions/session-1/media/artifact-1",
+        { range: null }
+      );
+      expect(controlPlaneUserFetch).not.toHaveBeenCalled();
+      expect(response.status).toBe(200);
+      expect(response.headers.get("Cache-Control")).toBe("no-store");
+      expect(response.headers.get("Content-Type")).toBe("image/png");
+    });
+
+    it("forwards range requests", async () => {
+      vi.mocked(fetchSessionMediaForGitHubImageProxy).mockResolvedValue(
+        new Response("x", { status: 206, headers: { "Content-Type": "video/mp4" } })
+      );
+
+      await GET(
+        new Request("http://localhost/api/sessions/session-1/media/a1", {
+          headers: { ...camoHeaders, Range: "bytes=0-3" },
+        }),
+        params
+      );
+
+      expect(fetchSessionMediaForGitHubImageProxy).toHaveBeenCalledWith(
+        "/sessions/session-1/media/artifact-1",
+        { range: "bytes=0-3" }
+      );
+    });
+
+    it("passes through the control plane's refusal when the setting is off", async () => {
+      vi.mocked(fetchSessionMediaForGitHubImageProxy).mockResolvedValue(
+        new Response("not found", { status: 404 })
+      );
+
+      const response = await GET(
+        new Request("http://localhost/api/sessions/session-1/media/a1", { headers: camoHeaders }),
+        params
+      );
+
+      expect(response.status).toBe(404);
+    });
+
+    it("uses the signed-in path when only one of the headers matches", async () => {
+      vi.mocked(controlPlaneUserFetch).mockResolvedValue(
+        Response.json({ error: "Unauthorized" }, { status: 401 })
+      );
+
+      const response = await GET(
+        new Request("http://localhost/api/sessions/session-1/media/a1", {
+          headers: { "User-Agent": "github-camo (a43d42b9)" },
+        }),
+        params
+      );
+
+      expect(response.status).toBe(401);
+      expect(fetchSessionMediaForGitHubImageProxy).not.toHaveBeenCalled();
+    });
   });
 });

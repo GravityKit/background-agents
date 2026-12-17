@@ -71,6 +71,7 @@ export async function cleanD1TablesWithoutProviders(): Promise<void> {
     DELETE FROM repo_secrets;
     DELETE FROM global_secrets;
     DELETE FROM commit_signing_configuration;
+    DELETE FROM workspace_security_settings;
     DELETE FROM integration_settings;
     DELETE FROM integration_repo_settings;
     DELETE FROM model_preferences;

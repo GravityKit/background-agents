@@ -42,6 +42,7 @@ import { rbacRoutes } from "./rbac";
 import { reposRoutes } from "./repos";
 import { scmSettingsRoutes } from "./scm-settings";
 import { secretsRoutes } from "./secrets";
+import { securitySettingsRoutes } from "./security-settings";
 import { sessionRoutes } from "./sessions";
 import { slackNotifyRoutes } from "./slack-notify";
 import { signInProviderRoutes } from "./sign-in-providers";
@@ -105,6 +106,9 @@ export const catalog: readonly RouteModule[] = [
 
   // SCM (source-control) settings
   scmSettingsRoutes,
+
+  // Workspace security settings
+  securitySettingsRoutes,
 
   // Automations
   automationRoutes,

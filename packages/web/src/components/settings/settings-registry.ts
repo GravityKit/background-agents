@@ -8,6 +8,7 @@ import {
   IntegrationsIcon,
   KeyboardIcon,
   KeyIcon,
+  LockIcon,
   ModelIcon,
   RefreshIcon,
   SparkleIcon,
@@ -211,6 +212,17 @@ export const SETTINGS_GROUPS = [
           import("./personal-access-token-admin-settings").then(
             ({ PersonalAccessTokenAdminSettings }) => PersonalAccessTokenAdminSettings
           )
+        ),
+      },
+      {
+        id: "security",
+        label: "Security",
+        description: "Control access to session data outside the browser",
+        keywords: "media screenshots videos github image proxy camo public embed",
+        icon: LockIcon,
+        visibility: anyOf("security_settings.manage"),
+        panel: lazyPanel(() =>
+          import("./security-settings").then(({ SecuritySettingsPage }) => SecuritySettingsPage)
         ),
       },
       {

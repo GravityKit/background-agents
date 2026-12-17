@@ -130,6 +130,7 @@ const AUDITED_ALLOWED_PERMISSIONS = new Set<PermissionId>([
   "repositories.secrets.manage",
   "repositories.settings.manage",
   "scm_settings.manage",
+  "security_settings.manage",
   "sessions.bulk_archive",
   "sessions.collaborate",
   "sessions.create",

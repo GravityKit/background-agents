@@ -80,6 +80,7 @@ export const PERSONAL_ACCESS_TOKEN_GRANTABILITY = {
   "repositories.settings.manage": "withheld",
   "repositories.use": "grantable",
   "scm_settings.manage": "withheld",
+  "security_settings.manage": "withheld",
   "sessions.bulk_archive": "grantable",
   "sessions.collaborate": "grantable",
   "sessions.create": "grantable",

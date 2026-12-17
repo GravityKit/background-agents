@@ -1,6 +1,7 @@
 import { Hono } from "hono";
 import { admit } from "../routing/admit";
 import type { ControlPlaneHonoEnv } from "../routing/hono-env";
+import { SecuritySettingsStore } from "../db/security-settings";
 import { createLogger } from "../logger";
 import { isSupportedScreenshotMimeType, isSupportedVideoMimeType } from "../media";
 import type { NormalizedArtifactResponse } from "../session/artifacts";
@@ -13,7 +14,13 @@ import {
   createStoredObjectResponse,
 } from "./responses/stored-object-response";
 import { getSessionArtifactFromRuntime } from "./session-media-artifacts";
-import { error, GITHUB_USER_OR_SERVICE_ROUTE, requireSession } from "./shared";
+import {
+  error,
+  GITHUB_USER_OR_SERVICE_ROUTE,
+  NO_AUTHORIZATION,
+  requireSession,
+  SCM_AGNOSTIC_WEB_SERVICE_ROUTE,
+} from "./shared";
 import { type SessionRouteContext, dispatchSession } from "./session-route";
 const logger = createLogger("router:session-media");
 
@@ -149,4 +156,33 @@ sessionMediaStreamRoutes.get(
     }),
   }),
   (c) => dispatchSession(c, handleMediaGet)
+);
+
+async function handlePublicMediaGet(
+  request: Request,
+  env: Env,
+  params: { id: string; artifactId: string },
+  ctx: SessionRouteContext
+): Promise<Response> {
+  const settings = await new SecuritySettingsStore(ctx.db).get();
+  if (!settings.githubImageProxyMediaEnabled) {
+    // Indistinguishable from a missing artifact, so the setting never reveals which media exists.
+    return error("Media artifact not found", 404);
+  }
+  return handleMediaGet(request, env, params, ctx);
+}
+
+/**
+ * Session media for GitHub's image proxy, which fetches without a browser session. The web app
+ * calls this only for a request it recognized as the proxy's; whether the workspace allows that
+ * is decided here, from the stored security setting.
+ */
+sessionMediaStreamRoutes.get(
+  "/internal/github-image-proxy/sessions/:id/media/:artifactId",
+  admit({
+    ...SCM_AGNOSTIC_WEB_SERVICE_ROUTE,
+    authorization: NO_AUTHORIZATION,
+    cacheControl: "no-store",
+  }),
+  (c) => dispatchSession(c, handlePublicMediaGet)
 );

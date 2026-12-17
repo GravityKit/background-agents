@@ -686,6 +686,8 @@ Personal access tokens:
 - `workspace_personal_access_token_policy`: the single API policy row (`enabled`, `mcp_enabled`,
   `oauth_enabled`, `oauth_client_ids_json`, `max_lifetime_days`, `allowed_permissions_json`,
   `revision`); a `NULL` limit means the system's own.
+- `workspace_security_settings`: the single workspace security settings row, created on first save
+  (`github_image_proxy_media_enabled`, off by default). A missing row means every setting is off.
 
 ## Browser Authentication
 
