@@ -47,7 +47,7 @@ async function handlePut(
     await new SecuritySettingsStore(ctx.db).set(settings);
     logger.info("security_settings.updated", {
       event: "security_settings.updated",
-      github_image_proxy_media_enabled: settings.githubImageProxyMediaEnabled,
+      media_access: settings.mediaAccess,
       request_id: ctx.request_id,
       trace_id: ctx.trace_id,
     });

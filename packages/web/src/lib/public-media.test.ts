@@ -9,10 +9,7 @@ vi.mock("./request-context", () => ({
   getRequestCorrelation: async () => ({ traceId: "trace-1", requestId: "req-1" }),
 }));
 
-import {
-  fetchSessionMediaForGitHubImageProxy,
-  isGitHubImageProxyRequest,
-} from "./github-image-proxy";
+import { fetchPublicSessionMedia, isGitHubImageProxyRequest } from "./public-media";
 
 function headers(init: Record<string, string>): Headers {
   return new Headers(init);
@@ -60,28 +57,31 @@ describe("isGitHubImageProxyRequest", () => {
   });
 });
 
-describe("fetchSessionMediaForGitHubImageProxy", () => {
+describe("fetchPublicSessionMedia", () => {
   beforeEach(() => {
     vi.resetAllMocks();
     mocks.dispatchWebServiceRequest.mockResolvedValue(new Response("ok"));
   });
 
-  it("calls the control plane's image proxy route as the web service", async () => {
-    await fetchSessionMediaForGitHubImageProxy("/sessions/s1/media/a1", { range: "bytes=0-9" });
+  it.each(["github-image-proxy", "anonymous"] as const)(
+    "calls the control plane's public media route for the %s audience as the web service",
+    async (audience) => {
+      await fetchPublicSessionMedia("/sessions/s1/media/a1", { audience, range: "bytes=0-9" });
 
-    expect(mocks.dispatchWebServiceRequest).toHaveBeenCalledWith(
-      expect.objectContaining({
-        method: "GET",
-        path: "/internal/github-image-proxy/sessions/s1/media/a1",
-        headers: { Range: "bytes=0-9" },
-        traceId: "trace-1",
-        streamResponse: true,
-      })
-    );
-  });
+      expect(mocks.dispatchWebServiceRequest).toHaveBeenCalledWith(
+        expect.objectContaining({
+          method: "GET",
+          path: `/internal/public-media/${audience}/sessions/s1/media/a1`,
+          headers: { Range: "bytes=0-9" },
+          traceId: "trace-1",
+          streamResponse: true,
+        })
+      );
+    }
+  );
 
   it("sends no Range header when the request had none", async () => {
-    await fetchSessionMediaForGitHubImageProxy("/sessions/s1/media/a1");
+    await fetchPublicSessionMedia("/sessions/s1/media/a1", { audience: "anonymous" });
 
     expect(mocks.dispatchWebServiceRequest.mock.calls[0][0].headers).toBeUndefined();
   });

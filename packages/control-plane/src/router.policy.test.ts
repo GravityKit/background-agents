@@ -630,7 +630,7 @@ describe("route policy table", () => {
     ["POST", "/image-builds/build-failed", "handler-authenticated"],
     ["GET", "/api/auth/get-session", "web-service"],
     ["GET", "/internal/auth/sign-in-providers", "web-service"],
-    ["GET", "/internal/github-image-proxy/sessions/session-1/media/artifact-1", "web-service"],
+    ["GET", "/internal/public-media/anonymous/sessions/session-1/media/artifact-1", "web-service"],
     ["GET", "/security-settings", "user"],
     ["PUT", "/security-settings", "user"],
     ["GET", "/model-provider-accounts", "user"],

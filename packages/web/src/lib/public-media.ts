@@ -1,3 +1,4 @@
+import type { PublicMediaAudience } from "@open-inspect/shared/types/security-settings";
 import { dispatchWebServiceRequest } from "./control-plane-service";
 import { getCorrelationLogFields } from "./request-correlation";
 import { getRequestCorrelation } from "./request-context";
@@ -20,16 +21,19 @@ export function isGitHubImageProxyRequest(headers: Headers): boolean {
   return via.split(",").some((entry) => CAMO_VIA_ENTRY_PATTERN.test(entry.trim()));
 }
 
-/** Fetch session media for GitHub's image proxy, which carries no browser session. */
-export async function fetchSessionMediaForGitHubImageProxy(
+/**
+ * Fetch session media from the control plane for a caller without a browser session. The control
+ * plane serves it only if the workspace's media access setting admits that `audience`.
+ */
+export async function fetchPublicSessionMedia(
   mediaPath: string,
-  init: { range?: string | null } = {}
+  { audience, range }: { audience: PublicMediaAudience; range?: string | null }
 ): Promise<Response> {
   const correlation = await getRequestCorrelation();
   return dispatchWebServiceRequest({
     method: "GET",
-    path: `/internal/github-image-proxy${mediaPath}`,
-    headers: init.range ? { Range: init.range } : undefined,
+    path: `/internal/public-media/${audience}${mediaPath}`,
+    headers: range ? { Range: range } : undefined,
     traceId: correlation.traceId,
     correlationFields: getCorrelationLogFields(correlation),
     // The body is returned to the caller unread; the header timeout must not outlive the headers.

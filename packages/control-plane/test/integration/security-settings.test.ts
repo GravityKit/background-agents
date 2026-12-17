@@ -1,6 +1,10 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { SELF, env } from "cloudflare:test";
 import { buildServiceAuthHeaders } from "@open-inspect/shared/service-auth";
+import {
+  MEDIA_ACCESS_MODES,
+  type MediaAccessMode,
+} from "@open-inspect/shared/types/security-settings";
 import { SecuritySettingsStore } from "../../src/db/security-settings";
 import { cleanD1Tables } from "./cleanup";
 import {
@@ -14,37 +18,34 @@ import {
 const SETTINGS_URL = "https://test.local/security-settings";
 const PNG_SIGNATURE = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
-function putSettings(githubImageProxyMediaEnabled: boolean): Promise<Response> {
+function putSettings(mediaAccess: MediaAccessMode): Promise<Response> {
   return serviceFetch(SETTINGS_URL, {
     method: "PUT",
-    body: JSON.stringify({ githubImageProxyMediaEnabled }),
+    body: JSON.stringify({ mediaAccess }),
   });
 }
 
 describe("security settings API", () => {
   beforeEach(cleanD1Tables);
 
-  it("defaults to disabled and round-trips the setting", async () => {
+  it("defaults to private and round-trips each mode", async () => {
     const initial = await serviceFetch(SETTINGS_URL);
     expect(initial.status).toBe(200);
     expect(initial.headers.get("Cache-Control")).toBe("no-store");
-    await expect(initial.json()).resolves.toEqual({ githubImageProxyMediaEnabled: false });
+    await expect(initial.json()).resolves.toEqual({ mediaAccess: "private" });
 
-    const enabled = await putSettings(true);
-    expect(enabled.status).toBe(200);
-    await expect(enabled.json()).resolves.toEqual({ githubImageProxyMediaEnabled: true });
-    await expect(serviceFetch(SETTINGS_URL).then((r) => r.json())).resolves.toEqual({
-      githubImageProxyMediaEnabled: true,
-    });
-
-    await putSettings(false);
-    await expect(serviceFetch(SETTINGS_URL).then((r) => r.json())).resolves.toEqual({
-      githubImageProxyMediaEnabled: false,
-    });
+    for (const mediaAccess of MEDIA_ACCESS_MODES) {
+      const saved = await putSettings(mediaAccess);
+      expect(saved.status).toBe(200);
+      await expect(saved.json()).resolves.toEqual({ mediaAccess });
+      await expect(serviceFetch(SETTINGS_URL).then((r) => r.json())).resolves.toEqual({
+        mediaAccess,
+      });
+    }
   });
 
   it("rejects malformed settings", async () => {
-    for (const body of [{}, { githubImageProxyMediaEnabled: "yes" }, { other: true }]) {
+    for (const body of [{}, { mediaAccess: "everyone" }, { mediaAccess: true }, { other: 1 }]) {
       const response = await serviceFetch(SETTINGS_URL, {
         method: "PUT",
         body: JSON.stringify(body),
@@ -58,16 +59,16 @@ describe("security settings API", () => {
     const put = await serviceFetch(SETTINGS_URL, {
       method: "PUT",
       initialUserRole,
-      body: JSON.stringify({ githubImageProxyMediaEnabled: true }),
+      body: JSON.stringify({ mediaAccess: "public" }),
     });
     expect(put.status).toBe(403);
     await expect(new SecuritySettingsStore(env.DB).get()).resolves.toEqual({
-      githubImageProxyMediaEnabled: false,
+      mediaAccess: "private",
     });
   });
 });
 
-describe("GitHub image proxy media route", () => {
+describe("public media route", () => {
   beforeEach(cleanD1Tables);
 
   async function uploadScreenshot(): Promise<{ sessionName: string; artifactId: string }> {
@@ -115,37 +116,57 @@ describe("GitHub image proxy media route", () => {
     });
   }
 
-  const proxyUrl = (sessionName: string, artifactId: string) =>
-    `https://test.local/internal/github-image-proxy/sessions/${sessionName}/media/${artifactId}`;
+  const publicMediaUrl = (audience: string, sessionName: string, artifactId: string) =>
+    `https://test.local/internal/public-media/${audience}/sessions/${sessionName}/media/${artifactId}`;
 
-  it("serves nothing while the setting is off", async () => {
+  const SERVED: Record<MediaAccessMode, Record<"github-image-proxy" | "anonymous", boolean>> = {
+    private: { "github-image-proxy": false, anonymous: false },
+    "github-image-proxy": { "github-image-proxy": true, anonymous: false },
+    public: { "github-image-proxy": true, anonymous: true },
+  };
+
+  describe.each(MEDIA_ACCESS_MODES)("when media access is %s", (mode) => {
+    it.each(["github-image-proxy", "anonymous"] as const)(
+      "answers the %s audience as the setting dictates",
+      async (audience) => {
+        const { sessionName, artifactId } = await uploadScreenshot();
+        if (mode !== "private") await putSettings(mode);
+
+        const response = await fetchAsWebServiceWithoutSession(
+          publicMediaUrl(audience, sessionName, artifactId)
+        );
+
+        if (SERVED[mode][audience]) {
+          expect(response.status).toBe(200);
+          expect(response.headers.get("Content-Type")).toBe("image/png");
+          expect(response.headers.get("Cache-Control")).toBe("no-store");
+          expect(Array.from(new Uint8Array(await response.arrayBuffer()))).toEqual(
+            Array.from(PNG_SIGNATURE)
+          );
+        } else {
+          expect(response.status).toBe(404);
+        }
+      }
+    );
+  });
+
+  it("refuses an unknown audience even when media is public", async () => {
     const { sessionName, artifactId } = await uploadScreenshot();
+    await putSettings("public");
 
-    const response = await serviceFetch(proxyUrl(sessionName, artifactId));
+    const response = await fetchAsWebServiceWithoutSession(
+      publicMediaUrl("someone-else", sessionName, artifactId)
+    );
 
     expect(response.status).toBe(404);
   });
 
-  it("serves the media without caching once the setting is on", async () => {
-    const { sessionName, artifactId } = await uploadScreenshot();
-    await putSettings(true);
-
-    const response = await fetchAsWebServiceWithoutSession(proxyUrl(sessionName, artifactId));
-
-    expect(response.status).toBe(200);
-    expect(response.headers.get("Content-Type")).toBe("image/png");
-    expect(response.headers.get("Cache-Control")).toBe("no-store");
-    expect(Array.from(new Uint8Array(await response.arrayBuffer()))).toEqual(
-      Array.from(PNG_SIGNATURE)
-    );
-  });
-
-  it("still reports a missing artifact as not found when enabled", async () => {
+  it("still reports a missing artifact as not found when public", async () => {
     const { sessionName } = await uploadScreenshot();
-    await putSettings(true);
+    await putSettings("public");
 
     const response = await fetchAsWebServiceWithoutSession(
-      proxyUrl(sessionName, "missing-artifact")
+      publicMediaUrl("anonymous", sessionName, "missing-artifact")
     );
 
     expect(response.status).toBe(404);
@@ -153,8 +174,8 @@ describe("GitHub image proxy media route", () => {
 
   it("is only available to the web service", async () => {
     const { sessionName, artifactId } = await uploadScreenshot();
-    await putSettings(true);
-    const url = proxyUrl(sessionName, artifactId);
+    await putSettings("public");
+    const url = publicMediaUrl("anonymous", sessionName, artifactId);
 
     const unsigned = await SELF.fetch(url);
     const otherService = await SELF.fetch(url, {

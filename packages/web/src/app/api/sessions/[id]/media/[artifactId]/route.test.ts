@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import type * as GitHubImageProxyModule from "@/lib/github-image-proxy";
+import type * as PublicMediaModule from "@/lib/public-media";
 
 vi.mock("@/lib/server-auth-session", () => ({
   getServerAuthSession: vi.fn(),
@@ -10,12 +10,12 @@ vi.mock("@/lib/control-plane", () => ({
   controlPlaneUserFetch: vi.fn(),
 }));
 
-vi.mock("@/lib/github-image-proxy", async (importOriginal) => ({
-  ...(await importOriginal<typeof GitHubImageProxyModule>()),
-  fetchSessionMediaForGitHubImageProxy: vi.fn(),
+vi.mock("@/lib/public-media", async (importOriginal) => ({
+  ...(await importOriginal<typeof PublicMediaModule>()),
+  fetchPublicSessionMedia: vi.fn(),
 }));
 
-import { fetchSessionMediaForGitHubImageProxy } from "@/lib/github-image-proxy";
+import { fetchPublicSessionMedia } from "@/lib/public-media";
 import { getServerAuthSession } from "@/lib/server-auth-session";
 import { controlPlaneUserFetch } from "@/lib/control-plane";
 import { GET } from "./route";
@@ -23,6 +23,10 @@ import { GET } from "./route";
 describe("session media API route", () => {
   beforeEach(() => {
     vi.resetAllMocks();
+    // Private by default: the control plane refuses any caller without a session.
+    vi.mocked(fetchPublicSessionMedia).mockResolvedValue(
+      Response.json({ error: "Media artifact not found" }, { status: 404 })
+    );
   });
 
   it("preserves a control-plane 401 without a separate session lookup", async () => {
@@ -195,100 +199,136 @@ describe("session media API route", () => {
     await expect(response.json()).resolves.toEqual({ error: "Failed to fetch media" });
   });
 
-  describe("GitHub image proxy requests", () => {
+  describe("without a session", () => {
     const camoHeaders = {
       "User-Agent": "github-camo (a43d42b9)",
       Via: "HTTP/1.1 github-camo (a43d42b9)",
     };
     const params = { params: Promise.resolve({ id: "session-1", artifactId: "artifact-1" }) };
+    const mediaRequest = (headers: Record<string, string> = {}) =>
+      new Request("http://localhost/api/sessions/session-1/media/a1", { headers });
 
-    it("serves media without a user session and without caching", async () => {
-      vi.mocked(fetchSessionMediaForGitHubImageProxy).mockResolvedValue(
+    it("serves GitHub's image proxy through the public path, uncached", async () => {
+      vi.mocked(fetchPublicSessionMedia).mockResolvedValue(
         new Response(Uint8Array.from([0x89, 0x50, 0x4e, 0x47]), {
           headers: { "Content-Type": "image/png" },
         })
       );
 
-      const response = await GET(
-        new Request("http://localhost/api/sessions/session-1/media/a1", { headers: camoHeaders }),
-        params
-      );
+      const response = await GET(mediaRequest(camoHeaders), params);
 
-      expect(fetchSessionMediaForGitHubImageProxy).toHaveBeenCalledWith(
-        "/sessions/session-1/media/artifact-1",
-        { range: null }
-      );
+      expect(fetchPublicSessionMedia).toHaveBeenCalledWith("/sessions/session-1/media/artifact-1", {
+        audience: "github-image-proxy",
+        range: null,
+      });
       expect(controlPlaneUserFetch).not.toHaveBeenCalled();
       expect(response.status).toBe(200);
       expect(response.headers.get("Cache-Control")).toBe("no-store");
+      expect(response.headers.get("Vary")).toBeNull();
       expect(response.headers.get("Content-Type")).toBe("image/png");
     });
 
-    it("forwards range requests", async () => {
-      vi.mocked(fetchSessionMediaForGitHubImageProxy).mockResolvedValue(
+    it("forwards range requests from the image proxy", async () => {
+      vi.mocked(fetchPublicSessionMedia).mockResolvedValue(
         new Response("x", { status: 206, headers: { "Content-Type": "video/mp4" } })
       );
 
-      await GET(
-        new Request("http://localhost/api/sessions/session-1/media/a1", {
-          headers: { ...camoHeaders, Range: "bytes=0-3" },
-        }),
-        params
-      );
+      await GET(mediaRequest({ ...camoHeaders, Range: "bytes=0-3" }), params);
 
-      expect(fetchSessionMediaForGitHubImageProxy).toHaveBeenCalledWith(
-        "/sessions/session-1/media/artifact-1",
-        { range: "bytes=0-3" }
-      );
+      expect(fetchPublicSessionMedia).toHaveBeenCalledWith("/sessions/session-1/media/artifact-1", {
+        audience: "github-image-proxy",
+        range: "bytes=0-3",
+      });
     });
 
     it("keeps Content-Range on an unsatisfiable range so the caller can recover", async () => {
-      vi.mocked(fetchSessionMediaForGitHubImageProxy).mockResolvedValue(
+      vi.mocked(fetchPublicSessionMedia).mockResolvedValue(
         Response.json(
           { error: "Requested range is not satisfiable" },
           { status: 416, headers: { "Content-Range": "bytes */10" } }
         )
       );
 
-      const response = await GET(
-        new Request("http://localhost/api/sessions/session-1/media/a1", {
-          headers: { ...camoHeaders, Range: "bytes=100-" },
-        }),
-        params
-      );
+      const response = await GET(mediaRequest({ ...camoHeaders, Range: "bytes=100-" }), params);
 
       expect(response.status).toBe(416);
       expect(response.headers.get("Content-Range")).toBe("bytes */10");
       await expect(response.json()).resolves.toEqual({ error: "Failed to fetch media" });
     });
 
-    it("passes through the control plane's refusal when the setting is off", async () => {
-      vi.mocked(fetchSessionMediaForGitHubImageProxy).mockResolvedValue(
-        new Response("not found", { status: 404 })
-      );
-
-      const response = await GET(
-        new Request("http://localhost/api/sessions/session-1/media/a1", { headers: camoHeaders }),
-        params
-      );
+    it("passes through the control plane's refusal to the image proxy", async () => {
+      const response = await GET(mediaRequest(camoHeaders), params);
 
       expect(response.status).toBe(404);
     });
 
-    it("uses the signed-in path when only one of the headers matches", async () => {
+    it("treats a request matching only one of the headers as anonymous", async () => {
       vi.mocked(controlPlaneUserFetch).mockResolvedValue(
         Response.json({ error: "Unauthorized" }, { status: 401 })
       );
 
-      const response = await GET(
-        new Request("http://localhost/api/sessions/session-1/media/a1", {
-          headers: { "User-Agent": "github-camo (a43d42b9)" },
-        }),
-        params
-      );
+      const response = await GET(mediaRequest({ "User-Agent": "github-camo (a43d42b9)" }), params);
 
       expect(response.status).toBe(401);
-      expect(fetchSessionMediaForGitHubImageProxy).not.toHaveBeenCalled();
+      expect(fetchPublicSessionMedia).toHaveBeenCalledTimes(1);
+      expect(fetchPublicSessionMedia).toHaveBeenCalledWith("/sessions/session-1/media/artifact-1", {
+        audience: "anonymous",
+        range: null,
+      });
+    });
+
+    it.each([401, 403])(
+      "serves a %i caller through the public path when media is public",
+      async (status) => {
+        vi.mocked(controlPlaneUserFetch).mockResolvedValue(
+          Response.json({ error: "denied" }, { status })
+        );
+        vi.mocked(fetchPublicSessionMedia).mockResolvedValue(
+          new Response("png", { headers: { "Content-Type": "image/png" } })
+        );
+
+        const response = await GET(mediaRequest(), params);
+
+        expect(fetchPublicSessionMedia).toHaveBeenCalledWith(
+          "/sessions/session-1/media/artifact-1",
+          { audience: "anonymous", range: null }
+        );
+        expect(response.status).toBe(200);
+        expect(response.headers.get("Cache-Control")).toBe("no-store");
+        expect(response.headers.get("Vary")).toBeNull();
+        await expect(response.text()).resolves.toBe("png");
+      }
+    );
+
+    it("keeps the signed-in refusal when media is not public", async () => {
+      vi.mocked(controlPlaneUserFetch).mockResolvedValue(
+        Response.json({ error: "denied" }, { status: 403 })
+      );
+
+      const response = await GET(mediaRequest(), params);
+
+      expect(response.status).toBe(403);
+    });
+
+    it("does not look for a public copy when the signed-in lookup fails otherwise", async () => {
+      vi.mocked(controlPlaneUserFetch).mockResolvedValue(new Response("missing", { status: 404 }));
+
+      const response = await GET(mediaRequest(), params);
+
+      expect(response.status).toBe(404);
+      expect(fetchPublicSessionMedia).not.toHaveBeenCalled();
+    });
+
+    it("keeps the signed-in response private when a session works", async () => {
+      vi.mocked(controlPlaneUserFetch).mockResolvedValue(
+        new Response("png", { headers: { "Content-Type": "image/png" } })
+      );
+
+      const response = await GET(mediaRequest(), params);
+
+      expect(response.headers.get("Cache-Control")).toBe("private, no-store");
+      expect(response.headers.get("Vary")).toBe("Cookie");
+      expect(fetchPublicSessionMedia).not.toHaveBeenCalled();
     });
   });
 });

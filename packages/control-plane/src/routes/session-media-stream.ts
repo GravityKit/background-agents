@@ -1,4 +1,9 @@
+import {
+  mediaAccessPermits,
+  PUBLIC_MEDIA_AUDIENCES,
+} from "@open-inspect/shared/types/security-settings";
 import { Hono } from "hono";
+import { z } from "zod";
 import { admit } from "../routing/admit";
 import type { ControlPlaneHonoEnv } from "../routing/hono-env";
 import { SecuritySettingsStore } from "../db/security-settings";
@@ -158,14 +163,17 @@ sessionMediaStreamRoutes.get(
   (c) => dispatchSession(c, handleMediaGet)
 );
 
+const publicMediaAudienceSchema = z.enum(PUBLIC_MEDIA_AUDIENCES);
+
 async function handlePublicMediaGet(
   request: Request,
   env: Env,
-  params: { id: string; artifactId: string },
+  params: { audience: string; id: string; artifactId: string },
   ctx: SessionRouteContext
 ): Promise<Response> {
+  const audience = publicMediaAudienceSchema.safeParse(params.audience);
   const settings = await new SecuritySettingsStore(ctx.db).get();
-  if (!settings.githubImageProxyMediaEnabled) {
+  if (!audience.success || !mediaAccessPermits(settings.mediaAccess, audience.data)) {
     // Indistinguishable from a missing artifact, so the setting never reveals which media exists.
     return error("Media artifact not found", 404);
   }
@@ -173,12 +181,13 @@ async function handlePublicMediaGet(
 }
 
 /**
- * Session media for GitHub's image proxy, which fetches without a browser session. The web app
- * calls this only for a request it recognized as the proxy's; whether the workspace allows that
- * is decided here, from the stored security setting.
+ * Session media for a caller without a browser session. The web app calls this for a request it
+ * recognized as GitHub's image proxy, or for one with no usable session, naming which in
+ * `:audience`; whether the workspace serves that audience is decided here, from the stored
+ * security setting.
  */
 sessionMediaStreamRoutes.get(
-  "/internal/github-image-proxy/sessions/:id/media/:artifactId",
+  "/internal/public-media/:audience/sessions/:id/media/:artifactId",
   admit({
     ...SCM_AGNOSTIC_WEB_SERVICE_ROUTE,
     authorization: NO_AUTHORIZATION,

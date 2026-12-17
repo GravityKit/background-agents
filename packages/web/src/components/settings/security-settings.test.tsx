@@ -21,7 +21,7 @@ vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 let swrState: { data?: unknown; error?: unknown; isLoading: boolean };
 
 beforeEach(() => {
-  swrState = { data: { githubImageProxyMediaEnabled: false }, isLoading: false };
+  swrState = { data: { mediaAccess: "private" }, isLoading: false };
   useSWRMock.mockReset();
   useSWRMock.mockImplementation(() => swrState);
   mutateMock.mockReset();
@@ -34,62 +34,79 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-const SWITCH_NAME = "Enable public media access through GitHub image proxy";
+const radio = (name: string) => screen.getByRole("radio", { name: new RegExp(`^${name}`) });
 
 describe("SecuritySettingsPage", () => {
-  it("shows the setting off by default with Save disabled until it changes", () => {
+  it("offers public, GitHub image proxy and private, with the stored choice selected", () => {
     render(<SecuritySettingsPage />);
 
-    expect(screen.getByRole("switch", { name: SWITCH_NAME })).not.toBeChecked();
+    expect(
+      screen.getAllByRole("radio").map((option) => option.closest("label")?.textContent)
+    ).toEqual([
+      expect.stringMatching(/^Public/),
+      expect.stringMatching(/^GitHub image proxy/),
+      expect.stringMatching(/^Private/),
+    ]);
+    expect(radio("Private")).toBeChecked();
     expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
   });
 
-  it("saves the changed setting", async () => {
+  it("saves the changed choice", async () => {
     const user = userEvent.setup();
     fetchMock.mockResolvedValue({ ok: true, json: async () => ({}) } as Response);
     render(<SecuritySettingsPage />);
 
-    await user.click(screen.getByRole("switch", { name: SWITCH_NAME }));
+    await user.click(radio("GitHub image proxy"));
     await user.click(screen.getByRole("button", { name: "Save" }));
 
     expect(fetchMock).toHaveBeenCalledWith(
       "/api/security-settings",
       expect.objectContaining({
         method: "PUT",
-        body: JSON.stringify({ githubImageProxyMediaEnabled: true }),
+        body: JSON.stringify({ mediaAccess: "github-image-proxy" }),
       })
     );
     expect(mutateMock).toHaveBeenCalledWith("/api/security-settings");
   });
 
-  it("follows a refreshed stored value instead of keeping a stale switch", () => {
-    const { rerender } = render(<SecuritySettingsPage />);
+  it("keeps Save disabled when the choice returns to the stored one", async () => {
+    const user = userEvent.setup();
+    render(<SecuritySettingsPage />);
 
-    swrState = { data: { githubImageProxyMediaEnabled: true }, isLoading: false };
-    rerender(<SecuritySettingsPage />);
+    await user.click(radio("Public"));
+    await user.click(radio("Private"));
 
-    expect(screen.getByRole("switch", { name: SWITCH_NAME })).toBeChecked();
     expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
   });
 
-  it("keeps an unsaved edit through a refresh", async () => {
-    const user = userEvent.setup();
-    const { rerender } = render(<SecuritySettingsPage />);
-
-    await user.click(screen.getByRole("switch", { name: SWITCH_NAME }));
-    swrState = { data: { githubImageProxyMediaEnabled: false }, isLoading: false };
-    rerender(<SecuritySettingsPage />);
-
-    expect(screen.getByRole("switch", { name: SWITCH_NAME })).toBeChecked();
-    expect(screen.getByRole("button", { name: "Save" })).toBeEnabled();
-  });
-
-  it("reflects a stored enabled setting", () => {
-    swrState = { data: { githubImageProxyMediaEnabled: true }, isLoading: false };
+  it("reflects a stored setting", () => {
+    swrState = { data: { mediaAccess: "public" }, isLoading: false };
 
     render(<SecuritySettingsPage />);
 
-    expect(screen.getByRole("switch", { name: SWITCH_NAME })).toBeChecked();
+    expect(radio("Public")).toBeChecked();
+  });
+
+  it("follows a refreshed stored value instead of keeping a stale choice", () => {
+    const { rerender } = render(<SecuritySettingsPage />);
+
+    swrState = { data: { mediaAccess: "github-image-proxy" }, isLoading: false };
+    rerender(<SecuritySettingsPage />);
+
+    expect(radio("GitHub image proxy")).toBeChecked();
+    expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+  });
+
+  it("keeps an unsaved choice through a refresh", async () => {
+    const user = userEvent.setup();
+    const { rerender } = render(<SecuritySettingsPage />);
+
+    await user.click(radio("Public"));
+    swrState = { data: { mediaAccess: "private" }, isLoading: false };
+    rerender(<SecuritySettingsPage />);
+
+    expect(radio("Public")).toBeChecked();
+    expect(screen.getByRole("button", { name: "Save" })).toBeEnabled();
   });
 
   it("offers no controls when the settings fail to load", () => {
@@ -98,14 +115,15 @@ describe("SecuritySettingsPage", () => {
     render(<SecuritySettingsPage />);
 
     expect(screen.getByRole("alert")).toHaveTextContent("Unable to load security settings");
-    expect(screen.queryByRole("switch")).not.toBeInTheDocument();
+    expect(screen.queryByRole("radio")).not.toBeInTheDocument();
   });
 
   it("offers no controls for an unexpected response", () => {
-    swrState = { data: { githubImageProxyMediaEnabled: "yes" }, isLoading: false };
+    swrState = { data: { mediaAccess: "everyone" }, isLoading: false };
 
     render(<SecuritySettingsPage />);
 
     expect(screen.getByRole("alert")).toBeInTheDocument();
+    expect(screen.queryByRole("radio")).not.toBeInTheDocument();
   });
 });
