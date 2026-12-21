@@ -240,6 +240,19 @@ describe("OrganizationMembershipSweep", () => {
     expect(persistence.suspendLeaver).not.toHaveBeenCalled();
   });
 
+  it("reports email-rule holds even when there are too many leavers", async () => {
+    const { all, stay } = workspace([3, 4, 5]);
+
+    const result = await new OrganizationMembershipSweep(
+      policy({ allowedEmailDomains: ["corp.example"] }),
+      directory({ acme: stay }),
+      store(all),
+      log
+    ).run(5_000, "req-1");
+
+    expect(result).toMatchObject({ skipped: null, leavers: 3, suspended: 0, unverified: 3 });
+  });
+
   it("still reports owners who left when the leaver limit stops the run", async () => {
     const { stay } = workspace([1, 2, 3]);
     const all = workspace().all.map((m, i) => (i === 0 ? { ...m, isOwner: true } : m));

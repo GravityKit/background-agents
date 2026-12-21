@@ -268,6 +268,19 @@ export class OrganizationMembershipSweep {
         user_id: owner.userId,
       });
     }
+    if (rules.allowedEmails.length > 0 || rules.allowedEmailDomains.length > 0) {
+      // Sign-in admits by any verified email, but only the primary one is stored,
+      // so no leaver can be proven unadmitted; report each for a person instead.
+      for (const leaver of leavers.filter((user) => !user.isOwner)) {
+        result.unverified += 1;
+        this.log.warn("A leaver might still be admitted by another rule; not suspended", {
+          event: "auth.organization_sweep_unverified",
+          user_id: leaver.userId,
+        });
+      }
+      this.report(result);
+      return result;
+    }
     if (
       leavers.length > MAX_LEAVERS_PER_RUN ||
       leavers.length > Math.max(1, Math.floor(candidates.length * MAX_LEAVER_SHARE))
@@ -276,15 +289,6 @@ export class OrganizationMembershipSweep {
     }
 
     for (const leaver of leavers.filter((user) => !user.isOwner)) {
-      if (rules.allowedEmails.length > 0 || rules.allowedEmailDomains.length > 0) {
-        result.unverified += 1;
-        // Sign-in admits by any verified email, but only the primary one is stored.
-        this.log.warn("A leaver might still be admitted by another rule; not suspended", {
-          event: "auth.organization_sweep_unverified",
-          user_id: leaver.userId,
-        });
-        continue;
-      }
       try {
         const status = await this.store.suspendLeaver({
           targetUserId: leaver.userId,
