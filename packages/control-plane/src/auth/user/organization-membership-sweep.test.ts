@@ -35,12 +35,20 @@ function policy(overrides: Partial<OrganizationSweepPolicy["rules"]> = {}, allow
   });
 }
 
-function directory(members: Record<string, number[]>): OrganizationDirectory {
+function directory(
+  members: Record<string, number[]>,
+  logins: Record<string, string> = {}
+): OrganizationDirectory {
   return {
     async listMemberIds(organization) {
       const ids = members[organization];
       if (!ids) throw new Error("not found");
       return new Set(ids.map(String));
+    },
+    async currentLogin(githubUserId) {
+      const login = logins[githubUserId];
+      if (!login) throw new Error("lookup failed");
+      return login;
     },
   };
 }
@@ -117,6 +125,79 @@ describe("OrganizationMembershipSweep", () => {
 
     expect(result).toMatchObject({ candidates: 7, leavers: 0 });
     expect(persistence.suspendLeaver).not.toHaveBeenCalled();
+  });
+
+  it("treats a user's linked GitHub accounts as one member", async () => {
+    const { all, stay } = workspace();
+    const persistence = store([...all, member(99, { userId: "user-3" })]);
+
+    const result = await new OrganizationMembershipSweep(
+      policy(),
+      directory({ acme: stay }),
+      persistence,
+      log
+    ).run(5_000, "req-1");
+
+    expect(result).toMatchObject({ candidates: 10, leavers: 0 });
+    expect(persistence.suspendLeaver).not.toHaveBeenCalled();
+  });
+
+  it("checks a username rule against the account's live login, not the stored one", async () => {
+    const all = workspace().all.map((m, i) => (i === 2 ? { ...m, githubLogin: null } : m));
+    const persistence = store(all);
+
+    const result = await new OrganizationMembershipSweep(
+      policy({ allowedGitHubUsers: ["contractor"] }),
+      directory({ acme: [1, 2, 4, 5, 6, 7, 8, 9, 10] }, { "3": "Contractor" }),
+      persistence,
+      log
+    ).run(5_000, "req-1");
+
+    expect(result).toMatchObject({ leavers: 1, suspended: 0, unverified: 1 });
+    expect(persistence.suspendLeaver).not.toHaveBeenCalled();
+  });
+
+  it("leaves a leaver alone when their live login cannot be read", async () => {
+    const { all, stay } = workspace([3]);
+    const persistence = store(all);
+
+    const result = await new OrganizationMembershipSweep(
+      policy({ allowedGitHubUsers: ["someone-else"] }),
+      directory({ acme: stay }),
+      persistence,
+      log
+    ).run(5_000, "req-1");
+
+    expect(result).toMatchObject({ suspended: 0, unverified: 1 });
+  });
+
+  it("leaves a leaver alone when an email rule might admit an unstored address", async () => {
+    const { all, stay } = workspace([3]);
+    const persistence = store(all);
+
+    const result = await new OrganizationMembershipSweep(
+      policy({ allowedEmailDomains: ["corp.example"] }),
+      directory({ acme: stay }),
+      persistence,
+      log
+    ).run(5_000, "req-1");
+
+    expect(result).toMatchObject({ leavers: 1, suspended: 0, unverified: 1 });
+    expect(persistence.suspendLeaver).not.toHaveBeenCalled();
+  });
+
+  it("still reports owners who left when the leaver limit stops the run", async () => {
+    const { stay } = workspace([1, 2, 3]);
+    const all = workspace().all.map((m, i) => (i === 0 ? { ...m, isOwner: true } : m));
+
+    const result = await new OrganizationMembershipSweep(
+      policy(),
+      directory({ acme: stay }),
+      store(all),
+      log
+    ).run(5_000, "req-1");
+
+    expect(result).toMatchObject({ skipped: "too_many_leavers", ownersLeft: 1 });
   });
 
   it("never suspends an owner, and reports one who left", async () => {
@@ -233,22 +314,37 @@ describe("GitHubOrganizationDirectory", () => {
       .mockResolvedValueOnce(page(first))
       .mockResolvedValueOnce(page([101]));
 
-    const ids = await new GitHubOrganizationDirectory(async () => "tok", fetcher).listMemberIds(
-      "acme"
-    );
+    const ids = await new GitHubOrganizationDirectory(
+      async (org) => `tok-${org}`,
+      fetcher
+    ).listMemberIds("acme");
 
     expect(ids.size).toBe(101);
     expect(ids.has("101")).toBe(true);
     const [url, init] = fetcher.mock.calls[0]!;
     expect(String(url)).toContain("/orgs/acme/members?filter=all&per_page=100&page=1");
-    expect((init!.headers as Record<string, string>).Authorization).toBe("Bearer tok");
+    expect((init!.headers as Record<string, string>).Authorization).toBe("Bearer tok-acme");
   });
 
   it("throws rather than returning a partial list when GitHub refuses", async () => {
     const fetcher = vi.fn<typeof fetch>().mockResolvedValue(new Response("", { status: 403 }));
 
     await expect(
-      new GitHubOrganizationDirectory(async () => "tok", fetcher).listMemberIds("acme")
+      new GitHubOrganizationDirectory(async (org) => `tok-${org}`, fetcher).listMemberIds("acme")
     ).rejects.toThrow(/403/);
+  });
+
+  it("reads an account's current login by its id", async () => {
+    const fetcher = vi
+      .fn<typeof fetch>()
+      .mockResolvedValue(new Response(JSON.stringify({ login: "Renamed" }), { status: 200 }));
+
+    const login = await new GitHubOrganizationDirectory(
+      async (org) => `tok-${org}`,
+      fetcher
+    ).currentLogin("42", "acme");
+
+    expect(login).toBe("Renamed");
+    expect(String(fetcher.mock.calls[0]![0])).toBe("https://api.github.com/user/42");
   });
 });

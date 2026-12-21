@@ -15,7 +15,11 @@
  */
 
 import { mergeAdmissionRules } from "@open-inspect/shared/admission-settings";
-import { getCachedInstallationToken, getGitHubAppConfig } from "./auth/github-app";
+import {
+  getCachedInstallationToken,
+  getGitHubAppConfig,
+  getOrganizationInstallationId,
+} from "./auth/github-app";
 import { admissionPolicyConfigFromEnv } from "./auth/user/admission-policy";
 import {
   GitHubOrganizationDirectory,
@@ -97,12 +101,21 @@ export const SCHEDULED_JOBS: readonly ScheduledJob[] = [
     cron: ORGANIZATION_MEMBERSHIP_SWEEP_CRON,
     async run({ env, db, log, correlation }, nowMs) {
       const app = getGitHubAppConfig(env);
+      // Each organization is read with its own installation's token, narrowed to
+      // member reads: one installation cannot list another account's private members.
+      const installations = new Map<string, Promise<string>>();
+      const installationOf = (organization: string, config: NonNullable<typeof app>) => {
+        if (!installations.has(organization)) {
+          installations.set(organization, getOrganizationInstallationId(config, organization));
+        }
+        return installations.get(organization)!;
+      };
       const directory = app
-        ? new GitHubOrganizationDirectory(() =>
+        ? new GitHubOrganizationDirectory(async (organization) =>
             getCachedInstallationToken(
-              app,
+              { ...app, installationId: await installationOf(organization, app) },
               { cacheStore: env.REPOS_CACHE },
-              { scope: { kind: "all" } }
+              { scope: { kind: "all" }, permissions: { members: "read" } }
             )
           )
         : null;

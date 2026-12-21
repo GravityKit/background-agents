@@ -510,6 +510,40 @@ async function getOrRefreshCachedInstallationToken(
 }
 
 /**
+ * The App's installation on an organization. An installation belongs to one
+ * account, so each organization the App reads needs its own installation id.
+ */
+export async function getOrganizationInstallationId(
+  config: GitHubAppConfig,
+  organization: string,
+  userAgent = "Open-Inspect-Control-Plane"
+): Promise<string> {
+  const jwt = await generateAppJwt(config.appId, config.privateKey);
+  const response = await fetchWithTimeout(
+    `https://api.github.com/orgs/${encodeURIComponent(organization)}/installation`,
+    {
+      headers: {
+        Authorization: `Bearer ${jwt}`,
+        Accept: "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28",
+        "User-Agent": userAgent,
+      },
+    }
+  );
+  if (!response.ok) {
+    await response.body?.cancel();
+    throw createHttpError(
+      `The GitHub App is not installed on ${organization} (${response.status})`,
+      response.status
+    );
+  }
+  const parsed = z.object({ id: z.number() }).safeParse(await response.json());
+  if (!parsed.success)
+    throw new Error("Failed to read the organization installation: invalid response");
+  return String(parsed.data.id);
+}
+
+/**
  * Get installation token with in-memory + KV caching.
  */
 export async function getCachedInstallationToken(

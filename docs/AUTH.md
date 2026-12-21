@@ -42,14 +42,17 @@ the member when access must be revoked. See [Suspension](#suspension) for live-c
 limitations.
 
 When the GitHub App is configured and at least one organization rule is set, a daily job (04:41 UTC)
-lists each allowed organization's members with the App's installation token and suspends any GitHub
-member who is in none of them and is not admitted by a username, email or domain rule. Suspension
-ends their browser sessions, and each one is recorded in the authorization audit log as a
-`github-organization-sweep` service action. The job never suspends an Owner (it logs a warning
-instead) and fails closed: if any allowed organization cannot be listed, or the result would suspend
-more than 25 members or more than a fifth of the candidates, it suspends nobody. It needs the App
-installed on every allowed organization with Organization Members read-only permission; without it,
-the job only sees public members and the share check stops it.
+lists each allowed organization's members, using the App's installation on that organization, and
+suspends any member none of whose linked GitHub accounts is in any of them. Suspension ends their
+browser sessions, and each one is recorded in the authorization audit log as a
+`github-organization-sweep` service action. A username rule is checked against the account's current
+GitHub login. Because only the primary email is stored, a leaver is never suspended while any email
+or domain rule is set, since a verified secondary address might still admit them; such leavers, and
+any whose login cannot be read, are logged for an administrator instead. The job never suspends an
+Owner (it logs a warning) and fails closed: if any allowed organization cannot be listed, or the
+result would suspend more than 25 members or more than a fifth of the candidates, it suspends
+nobody. It needs the App installed on every allowed organization with Organization Members read-only
+permission.
 
 Authentication does not make someone an Owner or Administrator. Every admitted user has exactly one
 workspace role, and new users receive the Member role by default.
