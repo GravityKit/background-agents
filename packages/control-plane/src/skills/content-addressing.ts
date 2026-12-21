@@ -49,7 +49,7 @@ function renderSkillMarkdown(name: string, content: SkillContentInput): string {
   return `${lines.join("\n")}\n${content.body}`;
 }
 
-async function sha256Hex(content: Uint8Array | string): Promise<string> {
+async function sha256Hex(content: Uint8Array<ArrayBuffer> | string): Promise<string> {
   const bytes = typeof content === "string" ? encoder.encode(content) : content;
   const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
   return Array.from(digest, (byte) => byte.toString(16).padStart(2, "0")).join("");
@@ -89,7 +89,7 @@ function hexBytes(value: string): Uint8Array {
   return Uint8Array.from(value.match(/../g) ?? [], (pair) => Number.parseInt(pair, 16));
 }
 
-function concat(parts: Uint8Array[]): Uint8Array {
+function concat(parts: Uint8Array[]): Uint8Array<ArrayBuffer> {
   const output = new Uint8Array(parts.reduce((total, part) => total + part.length, 0));
   let offset = 0;
   for (const part of parts) {

@@ -23,9 +23,9 @@ export interface OpenSshEd25519GitSignature extends ValidatedOpenSshEd25519Key {
 }
 
 interface ParsedOpenSshEd25519Key {
-  publicKeyBlob: Uint8Array;
-  publicKey: Uint8Array;
-  seed: Uint8Array;
+  publicKeyBlob: Uint8Array<ArrayBuffer>;
+  publicKey: Uint8Array<ArrayBuffer>;
+  seed: Uint8Array<ArrayBuffer>;
 }
 
 export class OpenSshKeyValidationError extends Error {
@@ -38,9 +38,9 @@ export class OpenSshKeyValidationError extends Error {
 class BinaryReader {
   private offset = 0;
 
-  constructor(private readonly bytes: Uint8Array) {}
+  constructor(private readonly bytes: Uint8Array<ArrayBuffer>) {}
 
-  readBytes(length: number): Uint8Array {
+  readBytes(length: number): Uint8Array<ArrayBuffer> {
     if (!Number.isSafeInteger(length) || length < 0 || this.offset + length > this.bytes.length) {
       throw new OpenSshKeyValidationError("Invalid OpenSSH private key structure");
     }
@@ -55,7 +55,7 @@ class BinaryReader {
     return (((bytes[0] * 0x100 + bytes[1]) * 0x100 + bytes[2]) * 0x100 + bytes[3]) >>> 0;
   }
 
-  readString(): Uint8Array {
+  readString(): Uint8Array<ArrayBuffer> {
     return this.readBytes(this.readUint32());
   }
 
@@ -82,7 +82,7 @@ function equalBytes(left: Uint8Array, right: Uint8Array): boolean {
   return difference === 0;
 }
 
-function decodePrivateKeyPem(privateKey: string): Uint8Array {
+function decodePrivateKeyPem(privateKey: string): Uint8Array<ArrayBuffer> {
   const normalized = privateKey.replace(/\r\n/g, "\n").trim();
   const match = normalized.match(
     /^-----BEGIN OPENSSH PRIVATE KEY-----\n([A-Za-z0-9+/=\n]+)\n-----END OPENSSH PRIVATE KEY-----$/
@@ -98,7 +98,7 @@ function decodePrivateKeyPem(privateKey: string): Uint8Array {
   }
 }
 
-function parsePublicKeyBlob(publicKeyBlob: Uint8Array): Uint8Array {
+function parsePublicKeyBlob(publicKeyBlob: Uint8Array<ArrayBuffer>): Uint8Array<ArrayBuffer> {
   const reader = new BinaryReader(publicKeyBlob);
   if (decodeText(reader.readString()) !== ED25519_KEY_TYPE) {
     throw new OpenSshKeyValidationError("Only Ed25519 signing keys are supported");
@@ -111,9 +111,9 @@ function parsePublicKeyBlob(publicKeyBlob: Uint8Array): Uint8Array {
   return publicKey;
 }
 
-function parsePrivateKeyBlob(privateKeyBlob: Uint8Array): {
-  publicKey: Uint8Array;
-  seed: Uint8Array;
+function parsePrivateKeyBlob(privateKeyBlob: Uint8Array<ArrayBuffer>): {
+  publicKey: Uint8Array<ArrayBuffer>;
+  seed: Uint8Array<ArrayBuffer>;
 } {
   const reader = new BinaryReader(privateKeyBlob);
   const firstCheckValue = reader.readUint32();
@@ -169,7 +169,7 @@ async function importPrivateCryptoKey(seed: Uint8Array): Promise<CryptoKey> {
   return crypto.subtle.importKey("pkcs8", pkcs8, { name: "Ed25519" }, false, ["sign"]);
 }
 
-async function verifyKeyPair(seed: Uint8Array, publicKey: Uint8Array): Promise<void> {
+async function verifyKeyPair(seed: Uint8Array, publicKey: Uint8Array<ArrayBuffer>): Promise<void> {
   try {
     const privateCryptoKey = await importPrivateCryptoKey(seed);
     const publicCryptoKey = await crypto.subtle.importKey(
@@ -221,7 +221,9 @@ function parseOpenSshEd25519PrivateKey(privateKey: string): ParsedOpenSshEd25519
   return { publicKeyBlob, publicKey: outerPublicKey, seed: innerKey.seed };
 }
 
-async function describeKey(publicKeyBlob: Uint8Array): Promise<ValidatedOpenSshEd25519Key> {
+async function describeKey(
+  publicKeyBlob: Uint8Array<ArrayBuffer>
+): Promise<ValidatedOpenSshEd25519Key> {
   const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", publicKeyBlob));
   return {
     keyFormat: ED25519_KEY_TYPE,

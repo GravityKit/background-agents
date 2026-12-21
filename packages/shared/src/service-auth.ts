@@ -53,11 +53,13 @@ const TIMESTAMP_PATTERN = /^[0-9]{1,16}$/;
  * the empty byte string.
  */
 export async function sha256Hex(data: ArrayBuffer | Uint8Array | string): Promise<string> {
-  const bytes =
+  const bytes: Uint8Array<ArrayBuffer> =
     typeof data === "string"
       ? new TextEncoder().encode(data)
       : data instanceof Uint8Array
-        ? data
+        ? data.buffer instanceof ArrayBuffer
+          ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength)
+          : new Uint8Array(data)
         : new Uint8Array(data);
   const digest = await crypto.subtle.digest("SHA-256", bytes);
   return bytesToHex(new Uint8Array(digest));
