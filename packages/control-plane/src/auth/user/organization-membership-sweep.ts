@@ -248,8 +248,15 @@ export class OrganizationMembershipSweep {
     // The rule list is short, so these lookups stay bounded.
     const admittedByLogin = new Set<SweepUser>();
     for (const user of outside.filter((u) => storedLoginAllowed(u, rules))) {
-      if ((await this.liveLoginAllowed(user, rules, directory, organizations[0]!)) !== false) {
-        admittedByLogin.add(user);
+      const allowed = await this.liveLoginAllowed(user, rules, directory, organizations[0]!);
+      if (allowed === false) continue;
+      admittedByLogin.add(user);
+      if (allowed === null) {
+        result.unverified += 1;
+        this.log.warn("A leaver's login could not be read; not suspended", {
+          event: "auth.organization_sweep_unverified",
+          user_id: user.userId,
+        });
       }
     }
     const candidates = everyone.filter((user) => !admittedByLogin.has(user));

@@ -118,12 +118,12 @@ describe("OrganizationMembershipSweep", () => {
         allowedEmails: ["pat@partner.example"],
         allowedEmailDomains: ["vendor.example"],
       }),
-      directory({ acme: [1, 2, 3, 4, 5, 6, 7] }),
+      directory({ acme: [1, 2, 3, 4, 5, 6, 7] }, { "8": "Contractor" }),
       persistence,
       log
     ).run(5_000, "req-1");
 
-    expect(result).toMatchObject({ candidates: 7, leavers: 0 });
+    expect(result).toMatchObject({ candidates: 7, leavers: 0, unverified: 0 });
     expect(persistence.suspendLeaver).not.toHaveBeenCalled();
   });
 
@@ -172,6 +172,21 @@ describe("OrganizationMembershipSweep", () => {
     expect(persistence.suspendLeaver).toHaveBeenCalledWith(
       expect.objectContaining({ targetUserId: "user-3" })
     );
+  });
+
+  it("reports a stored-login match it cannot confirm live as unverified", async () => {
+    const all = workspace().all.map((m, i) => (i === 2 ? { ...m, githubLogin: "Contractor" } : m));
+    const persistence = store(all);
+
+    const result = await new OrganizationMembershipSweep(
+      policy({ allowedGitHubUsers: ["contractor"] }),
+      directory({ acme: [1, 2, 4, 5, 6, 7, 8, 9, 10] }),
+      persistence,
+      log
+    ).run(5_000, "req-1");
+
+    expect(result).toMatchObject({ leavers: 0, suspended: 0, unverified: 1 });
+    expect(persistence.suspendLeaver).not.toHaveBeenCalled();
   });
 
   it("leaves a leaver alone when their live login cannot be read", async () => {
