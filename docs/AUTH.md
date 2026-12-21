@@ -51,11 +51,11 @@ primary email is stored, a leaver is never suspended while any email or domain r
 verified secondary address might still admit them; such leavers, and any whose login cannot be read,
 are logged for an administrator instead, even when the leaver limit below would stop the run. The
 job never suspends an Owner (it logs a warning) and fails closed: if any allowed organization cannot
-be listed, or the result would suspend more than 25 members or more than a fifth of the candidates,
-it suspends nobody. It needs the App installed on every allowed organization with Organization
-Members read-only permission. It does nothing while `UNSAFE_ALLOW_ALL_USERS` is on, even with an
-organization rule set (sign-in ignores that flag once a rule exists), or when the saved admission
-policy cannot be read.
+be listed, or it finds more than 25 leavers, or more than a fifth of the candidates (always allowing
+one), it suspends nobody. Owners count toward this limit although they are never suspended. It needs
+the App installed on every allowed organization with Organization Members read-only permission. It
+does nothing while `UNSAFE_ALLOW_ALL_USERS` is on, even with an organization rule set (sign-in
+ignores that flag once a rule exists), or when the saved admission policy cannot be read.
 
 Authentication does not make someone an Owner or Administrator. Every admitted user has exactly one
 workspace role, and new users receive the Member role by default.
