@@ -90,7 +90,12 @@ const MIGRATIONS_WITH_SCHEDULER_RETIREMENT = [
 // packages/control-plane/src/image-builds/scheduler.ts, and the draft sweep
 // ABANDONED_DRAFT_SWEEP_CRON in abandoned-draft-sweep.ts (scheduled-jobs.test.ts
 // checks both).
-export const CONTROL_PLANE_CRONS = Object.freeze(["* * * * *", "7,37 * * * *", "23 * * * *"]);
+export const CONTROL_PLANE_CRONS = Object.freeze([
+  "* * * * *",
+  "7,37 * * * *",
+  "23 * * * *",
+  "41 4 * * *",
+]);
 
 const COMPATIBILITY_DATE = "2024-09-23";
 const WEB_COMPATIBILITY_DATE = "2025-08-15";

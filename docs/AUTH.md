@@ -37,9 +37,19 @@ one of those rules matches. An organization match requires active membership.
 
 These rules are checked when you sign in and on other operations that recheck eligibility, such as
 internal GitHub account-info resolution. Removing someone from an allowlist or GitHub organization
-does not end an ordinary existing browser session; an Administrator or Owner can suspend the member
-when access must be revoked. See [Suspension](#suspension) for live-connection timing and
+does not by itself end an ordinary existing browser session; an Administrator or Owner can suspend
+the member when access must be revoked. See [Suspension](#suspension) for live-connection timing and
 limitations.
+
+When the GitHub App is configured and at least one organization rule is set, a daily job (04:41 UTC)
+lists each allowed organization's members with the App's installation token and suspends any GitHub
+member who is in none of them and is not admitted by a username, email or domain rule. Suspension
+ends their browser sessions, and each one is recorded in the authorization audit log as a
+`github-organization-sweep` service action. The job never suspends an Owner (it logs a warning
+instead) and fails closed: if any allowed organization cannot be listed, or the result would suspend
+more than 25 members or more than a fifth of the candidates, it suspends nobody. It needs the App
+installed on every allowed organization with Organization Members read-only permission; without it,
+the job only sees public members and the share check stops it.
 
 Authentication does not make someone an Owner or Administrator. Every admitted user has exactly one
 workspace role, and new users receive the Member role by default.

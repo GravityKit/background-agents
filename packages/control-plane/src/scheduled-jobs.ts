@@ -14,7 +14,17 @@
  * it needs no leader election.
  */
 
+import { mergeAdmissionRules } from "@open-inspect/shared/admission-settings";
+import { getCachedInstallationToken, getGitHubAppConfig } from "./auth/github-app";
+import { admissionPolicyConfigFromEnv } from "./auth/user/admission-policy";
+import {
+  GitHubOrganizationDirectory,
+  ORGANIZATION_MEMBERSHIP_SWEEP_CRON,
+  OrganizationMembershipSweep,
+} from "./auth/user/organization-membership-sweep";
 import { checkAutofixQueueHealth } from "./autofix/queue-health";
+import { AdmissionPolicyStore } from "./db/admission-policy-store";
+import { OrganizationLeaverStore } from "./db/organization-leaver-store";
 import { SessionIndexStore } from "./db/session-index";
 import type { SqlDatabase } from "./db/sql-database";
 import { IMAGE_BUILD_SCHEDULER_CRON, runImageBuildScheduler } from "./image-builds/scheduler";
@@ -80,6 +90,35 @@ export const SCHEDULED_JOBS: readonly ScheduledJob[] = [
         new SessionDraftExpiryClient(sessions),
         log
       ).run(nowMs);
+    },
+  },
+  {
+    name: "organization_membership_sweep",
+    cron: ORGANIZATION_MEMBERSHIP_SWEEP_CRON,
+    async run({ env, db, log, correlation }, nowMs) {
+      const app = getGitHubAppConfig(env);
+      const directory = app
+        ? new GitHubOrganizationDirectory(() =>
+            getCachedInstallationToken(
+              app,
+              { cacheStore: env.REPOS_CACHE },
+              { scope: { kind: "all" } }
+            )
+          )
+        : null;
+      await new OrganizationMembershipSweep(
+        async () => {
+          const deployment = admissionPolicyConfigFromEnv(env);
+          const managed = (await new AdmissionPolicyStore(db).get()).rules;
+          return {
+            rules: mergeAdmissionRules(deployment, managed),
+            unsafeAllowAllUsers: deployment.unsafeAllowAllUsers,
+          };
+        },
+        directory,
+        new OrganizationLeaverStore(db),
+        log
+      ).run(nowMs, correlation.request_id);
     },
   },
 ];

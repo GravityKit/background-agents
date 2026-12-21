@@ -3,7 +3,13 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { checkAutofixQueueHealth } from "./autofix/queue-health";
+import { OrganizationLeaverStore } from "./db/organization-leaver-store";
 import { SessionIndexStore } from "./db/session-index";
+import type * as OrganizationSweepModule from "./auth/user/organization-membership-sweep";
+import {
+  ORGANIZATION_MEMBERSHIP_SWEEP_CRON,
+  OrganizationMembershipSweep,
+} from "./auth/user/organization-membership-sweep";
 import type { SqlDatabase } from "./db/sql-database";
 import type * as ImageBuildScheduler from "./image-builds/scheduler";
 import { IMAGE_BUILD_SCHEDULER_CRON, runImageBuildScheduler } from "./image-builds/scheduler";
@@ -45,9 +51,17 @@ vi.mock("./session/abandoned-draft-sweep", async (importOriginal) => ({
   SessionDraftExpiryClient: vi.fn(),
 }));
 
-const { schedulerTick, sweepRun } = vi.hoisted(() => ({
+vi.mock("./auth/user/organization-membership-sweep", async (importOriginal) => ({
+  ...(await importOriginal<typeof OrganizationSweepModule>()),
+  OrganizationMembershipSweep: vi.fn(function () {
+    return { run: organizationSweepRun };
+  }),
+}));
+
+const { schedulerTick, sweepRun, organizationSweepRun } = vi.hoisted(() => ({
   schedulerTick: vi.fn(async () => ({})),
   sweepRun: vi.fn(async () => ({})),
+  organizationSweepRun: vi.fn(async () => ({})),
 }));
 
 const DEPLOY_CONFIG = resolve(
@@ -94,7 +108,12 @@ describe("SCHEDULED_JOBS", () => {
     expect(new Set(crons).size).toBe(crons.length);
     expect(new Set(SCHEDULED_JOBS.map((job) => job.name)).size).toBe(crons.length);
     expect([...crons].sort()).toEqual(
-      [SCHEDULER_TICK_CRON, IMAGE_BUILD_SCHEDULER_CRON, ABANDONED_DRAFT_SWEEP_CRON].sort()
+      [
+        SCHEDULER_TICK_CRON,
+        IMAGE_BUILD_SCHEDULER_CRON,
+        ABANDONED_DRAFT_SWEEP_CRON,
+        ORGANIZATION_MEMBERSHIP_SWEEP_CRON,
+      ].sort()
     );
     expect([...deployedCronTriggers()].sort()).toEqual([...crons].sort());
     for (const job of SCHEDULED_JOBS) expect(findScheduledJob(job.cron)).toBe(job);
@@ -134,5 +153,17 @@ describe("SCHEDULED_JOBS", () => {
     expect(client).toBe(vi.mocked(SessionDraftExpiryClient).mock.instances[0]);
     expect(log).toBe(deps.log);
     expect(sweepRun).toHaveBeenCalledWith(1_234_567);
+  });
+
+  it("runs the organization membership sweep with no directory when the GitHub App is not configured", async () => {
+    const deps = fakeDeps();
+
+    await findScheduledJob(ORGANIZATION_MEMBERSHIP_SWEEP_CRON)!.run(deps, 9_000);
+
+    const [, directory, store, log] = vi.mocked(OrganizationMembershipSweep).mock.calls[0]!;
+    expect(directory).toBeNull();
+    expect(store).toBeInstanceOf(OrganizationLeaverStore);
+    expect(log).toBe(deps.log);
+    expect(organizationSweepRun).toHaveBeenCalledWith(9_000, "request-1");
   });
 });
