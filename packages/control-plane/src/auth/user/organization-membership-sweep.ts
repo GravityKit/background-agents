@@ -155,19 +155,20 @@ function emailDomain(email: string): string | null {
   return at > 0 && at < email.length - 1 ? email.slice(at + 1).toLowerCase() : null;
 }
 
-/** Whether what is stored proves a rule other than organization membership admits this user. */
-export function admittedWithoutOrganization(
-  user: Pick<SweepUser, "storedLogins" | "verifiedEmail">,
+/** Whether the user's stored verified email is admitted by an email or domain rule. */
+export function admittedByEmail(
+  user: Pick<SweepUser, "verifiedEmail">,
   rules: AdmissionRules
 ): boolean {
-  if (user.storedLogins.some((login) => rules.allowedGitHubUsers.includes(login.toLowerCase()))) {
-    return true;
-  }
   const email = user.verifiedEmail?.toLowerCase();
   if (!email) return false;
   if (rules.allowedEmails.includes(email)) return true;
   const domain = emailDomain(email);
   return domain !== null && rules.allowedEmailDomains.includes(domain);
+}
+
+function storedLoginAllowed(user: SweepUser, rules: AdmissionRules): boolean {
+  return user.storedLogins.some((login) => rules.allowedGitHubUsers.includes(login.toLowerCase()));
 }
 
 /** Folds identity rows into one entry per user. */
@@ -239,11 +240,21 @@ export class OrganizationMembershipSweep {
       }
     }
 
-    const candidates = groupByUser(await this.store.listCandidates()).filter(
-      (user) => !admittedWithoutOrganization(user, rules)
+    const everyone = groupByUser(await this.store.listCandidates()).filter(
+      (user) => !admittedByEmail(user, rules)
     );
+    const outside = everyone.filter((user) => !user.githubUserIds.some((id) => members.has(id)));
+    // A stored login can be stale, so a stored username match is confirmed live.
+    // The rule list is short, so these lookups stay bounded.
+    const admittedByLogin = new Set<SweepUser>();
+    for (const user of outside.filter((u) => storedLoginAllowed(u, rules))) {
+      if ((await this.liveLoginAllowed(user, rules, directory, organizations[0]!)) !== false) {
+        admittedByLogin.add(user);
+      }
+    }
+    const candidates = everyone.filter((user) => !admittedByLogin.has(user));
     result.candidates = candidates.length;
-    const leavers = candidates.filter((user) => !user.githubUserIds.some((id) => members.has(id)));
+    const leavers = outside.filter((user) => !admittedByLogin.has(user));
     result.leavers = leavers.length;
 
     for (const owner of leavers.filter((user) => user.isOwner)) {
@@ -305,14 +316,24 @@ export class OrganizationMembershipSweep {
   ): Promise<boolean> {
     if (rules.allowedEmails.length > 0 || rules.allowedEmailDomains.length > 0) return false;
     if (rules.allowedGitHubUsers.length === 0) return true;
+    return (await this.liveLoginAllowed(leaver, rules, directory, organization)) === false;
+  }
+
+  /** True or false from GitHub's live logins; null when a lookup fails. */
+  private async liveLoginAllowed(
+    user: SweepUser,
+    rules: AdmissionRules,
+    directory: OrganizationDirectory,
+    organization: string
+  ): Promise<boolean | null> {
     try {
-      for (const id of leaver.githubUserIds) {
+      for (const id of user.githubUserIds) {
         const login = (await directory.currentLogin(id, organization)).toLowerCase();
-        if (rules.allowedGitHubUsers.includes(login)) return false;
+        if (rules.allowedGitHubUsers.includes(login)) return true;
       }
-      return true;
-    } catch {
       return false;
+    } catch {
+      return null;
     }
   }
 
