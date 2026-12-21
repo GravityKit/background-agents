@@ -89,7 +89,6 @@ export interface OrganizationSweepResult {
 interface SweepUser {
   userId: string;
   githubUserIds: string[];
-  storedLogins: string[];
   verifiedEmail: string | null;
   isOwner: boolean;
 }
@@ -167,10 +166,6 @@ export function admittedByEmail(
   return domain !== null && rules.allowedEmailDomains.includes(domain);
 }
 
-function storedLoginAllowed(user: SweepUser, rules: AdmissionRules): boolean {
-  return user.storedLogins.some((login) => rules.allowedGitHubUsers.includes(login.toLowerCase()));
-}
-
 /** Folds identity rows into one entry per user. */
 function groupByUser(rows: readonly OrganizationSweepCandidate[]): SweepUser[] {
   const users = new Map<string, SweepUser>();
@@ -178,12 +173,10 @@ function groupByUser(rows: readonly OrganizationSweepCandidate[]): SweepUser[] {
     const user = users.get(row.userId) ?? {
       userId: row.userId,
       githubUserIds: [],
-      storedLogins: [],
       verifiedEmail: row.verifiedEmail,
       isOwner: row.isOwner,
     };
     user.githubUserIds.push(row.githubUserId);
-    if (row.githubLogin) user.storedLogins.push(row.githubLogin);
     users.set(row.userId, user);
   }
   return [...users.values()];
@@ -244,19 +237,23 @@ export class OrganizationMembershipSweep {
       (user) => !admittedByEmail(user, rules)
     );
     const outside = everyone.filter((user) => !user.githubUserIds.some((id) => members.has(id)));
-    // A stored login can be stale, so a stored username match is confirmed live.
-    // The rule list is short, so these lookups stay bounded.
+    // Sign-in checks a username rule against the live login, and a stored login
+    // is often missing or stale, so every outside user is looked up live. Past
+    // this bound the run would stop at the leaver limit anyway, so skip lookups.
     const admittedByLogin = new Set<SweepUser>();
-    for (const user of outside.filter((u) => storedLoginAllowed(u, rules))) {
-      const allowed = await this.liveLoginAllowed(user, rules, directory, organizations[0]!);
-      if (allowed === false) continue;
-      admittedByLogin.add(user);
-      if (allowed === null) {
-        result.unverified += 1;
-        this.log.warn("A leaver's login could not be read; not suspended", {
-          event: "auth.organization_sweep_unverified",
-          user_id: user.userId,
-        });
+    const usernameRules = rules.allowedGitHubUsers.length;
+    if (usernameRules > 0 && outside.length <= MAX_LEAVERS_PER_RUN + usernameRules) {
+      for (const user of outside) {
+        const allowed = await this.liveLoginAllowed(user, rules, directory, organizations[0]!);
+        if (allowed === false) continue;
+        admittedByLogin.add(user);
+        if (allowed === null) {
+          result.unverified += 1;
+          this.log.warn("A leaver's login could not be read; not suspended", {
+            event: "auth.organization_sweep_unverified",
+            user_id: user.userId,
+          });
+        }
       }
     }
     const candidates = everyone.filter((user) => !admittedByLogin.has(user));
@@ -279,8 +276,9 @@ export class OrganizationMembershipSweep {
     }
 
     for (const leaver of leavers.filter((user) => !user.isOwner)) {
-      if (!(await this.provablyNotAdmitted(leaver, rules, directory, organizations[0]!))) {
+      if (rules.allowedEmails.length > 0 || rules.allowedEmailDomains.length > 0) {
         result.unverified += 1;
+        // Sign-in admits by any verified email, but only the primary one is stored.
         this.log.warn("A leaver might still be admitted by another rule; not suspended", {
           event: "auth.organization_sweep_unverified",
           user_id: leaver.userId,
@@ -307,23 +305,6 @@ export class OrganizationMembershipSweep {
     }
     this.report(result);
     return result;
-  }
-
-  /**
-   * Sign-in admits by any verified GitHub email and by the account's live login.
-   * Only the primary email is stored, so with any email or domain rule a leaver
-   * cannot be proven unadmitted; logins are read live from GitHub, because a
-   * stored login can be missing or out of date.
-   */
-  private async provablyNotAdmitted(
-    leaver: SweepUser,
-    rules: AdmissionRules,
-    directory: OrganizationDirectory,
-    organization: string
-  ): Promise<boolean> {
-    if (rules.allowedEmails.length > 0 || rules.allowedEmailDomains.length > 0) return false;
-    if (rules.allowedGitHubUsers.length === 0) return true;
-    return (await this.liveLoginAllowed(leaver, rules, directory, organization)) === false;
   }
 
   /** True or false from GitHub's live logins; null when a lookup fails. */

@@ -153,7 +153,7 @@ describe("OrganizationMembershipSweep", () => {
       log
     ).run(5_000, "req-1");
 
-    expect(result).toMatchObject({ leavers: 1, suspended: 0, unverified: 1 });
+    expect(result).toMatchObject({ candidates: 9, leavers: 0, suspended: 0, unverified: 0 });
     expect(persistence.suspendLeaver).not.toHaveBeenCalled();
   });
 
@@ -187,6 +187,28 @@ describe("OrganizationMembershipSweep", () => {
 
     expect(result).toMatchObject({ leavers: 0, suspended: 0, unverified: 1 });
     expect(persistence.suspendLeaver).not.toHaveBeenCalled();
+  });
+
+  it("does not let username-admitted outsiders push a real leaver over the limit", async () => {
+    const all = workspace().all.map((m, i) =>
+      i === 2 || i === 3 ? { ...m, githubLogin: null } : m
+    );
+    const persistence = store(all);
+
+    const result = await new OrganizationMembershipSweep(
+      policy({ allowedGitHubUsers: ["alice", "bob"] }),
+      directory(
+        { acme: [1, 2, 6, 7, 8, 9, 10] },
+        { "3": "Alice", "4": "Bob", "5": "someone-else" }
+      ),
+      persistence,
+      log
+    ).run(5_000, "req-1");
+
+    expect(result).toMatchObject({ skipped: null, leavers: 1, suspended: 1 });
+    expect(persistence.suspendLeaver).toHaveBeenCalledWith(
+      expect.objectContaining({ targetUserId: "user-5" })
+    );
   });
 
   it("leaves a leaver alone when their live login cannot be read", async () => {
