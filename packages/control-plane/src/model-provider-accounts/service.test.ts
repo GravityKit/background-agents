@@ -103,6 +103,7 @@ function stores(account: ModelProviderAccount | null = providerAccount()): {
       getById: vi.fn(async () => account),
       findByExternalIdentity: vi.fn(async () => null),
       updateDetails: vi.fn(async () => true),
+      setVisibility: vi.fn(async () => true),
       setStatus: vi.fn(async () => true),
       archive: vi.fn(async () => true),
     },

@@ -180,6 +180,7 @@ import {
 } from "../authorization/session-socket-audit";
 import type { TeamRole } from "@open-inspect/shared/types/teams";
 import type { SessionWebSocket } from "../platform-ports";
+import { sessionOwnerUserId } from "../db/session-owner";
 
 /**
  * Timeout for WebSocket authentication (in milliseconds).
@@ -1158,7 +1159,9 @@ function createLifecycleManager(deps: LifecycleManagerDeps): SandboxLifecycleMan
 
   const mcpStore = new McpServerStore(db, repoSecretsEncryptionKey);
   const mcpServerLookup: McpServerLookup = {
-    getForLaunch: (repositories) => mcpStore.getForLaunch(repositories),
+    // Personal servers load only into sessions their owner owns; the owner is read from D1.
+    getForLaunch: async (repositories, sessionId) =>
+      mcpStore.getForLaunch(repositories, await sessionOwnerUserId(db, sessionId)),
   };
 
   // Session-scoped gate: resolved from the primary member (the scalar mirror

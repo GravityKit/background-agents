@@ -6,6 +6,7 @@ import type {
   CreateMcpServerRequest,
   McpServerMetadata,
   McpAuthMode,
+  McpServerVisibility,
 } from "@open-inspect/shared/types/integrations";
 import { DEFAULT_MCP_SERVER_ENABLED } from "@open-inspect/shared/types/integrations";
 import {
@@ -91,6 +92,7 @@ type FormState = {
   repoScopes: string[];
   scopeMode: ScopeMode;
   enabled: boolean;
+  visibility: McpServerVisibility;
 };
 
 const emptyForm: FormState = {
@@ -105,6 +107,7 @@ const emptyForm: FormState = {
   repoScopes: [],
   scopeMode: "global",
   enabled: DEFAULT_MCP_SERVER_ENABLED,
+  visibility: "shared",
 };
 
 /**
@@ -162,7 +165,60 @@ function metadataToForm(metadata: McpServerMetadata): FormState {
     repoScopes: metadata.repoScopes ?? [],
     scopeMode: metadata.repoScopes?.length ? "selected" : "global",
     enabled: metadata.enabled,
+    visibility: metadata.visibility ?? "shared",
   };
+}
+
+function McpVisibilityBadge({ server }: { server: McpServerMetadata }) {
+  const personal = server.visibility === "personal";
+  return (
+    <span
+      className={`shrink-0 rounded px-1.5 py-0.5 text-xs ${
+        personal ? "bg-accent text-accent-foreground" : "bg-muted text-muted-foreground"
+      }`}
+      title={
+        personal
+          ? "Loads only into your own sessions"
+          : "Available to every session in the workspace"
+      }
+    >
+      {personal ? "Personal" : "Shared"}
+    </span>
+  );
+}
+
+function McpVisibilityChoice({
+  value,
+  onChange,
+}: {
+  value: McpServerVisibility;
+  onChange: (value: McpServerVisibility) => void;
+}) {
+  return (
+    <div className="space-y-1">
+      <Label>Visibility</Label>
+      <div role="group" aria-label="MCP server visibility" className="flex gap-2">
+        <Button
+          type="button"
+          size="sm"
+          variant={value === "shared" ? "primary" : "outline"}
+          aria-pressed={value === "shared"}
+          onClick={() => onChange("shared")}
+        >
+          Shared with the workspace
+        </Button>
+        <Button
+          type="button"
+          size="sm"
+          variant={value === "personal" ? "primary" : "outline"}
+          aria-pressed={value === "personal"}
+          onClick={() => onChange("personal")}
+        >
+          Personal (only my sessions)
+        </Button>
+      </div>
+    </div>
+  );
 }
 
 /** Minimal shell-quote aware parser: respects "..." and '...' grouping. */
@@ -588,6 +644,9 @@ function McpServerForm({
 export function McpServersSettings() {
   const { hasPermission } = useCurrentUserAuthorization();
   const canManage = hasPermission("mcp_servers.manage");
+  const canManageOwn = canManage || hasPermission("mcp_servers.manage_own");
+  const mayManage = (server: McpServerMetadata) =>
+    server.visibility === "personal" ? server.isMine === true : canManage;
   const { servers, loading, mutate } = useMcpServers();
   const { repos, loading: loadingRepos } = useRepos();
   const [editor, setEditor] = useState<Editor | null>(null);
@@ -597,7 +656,7 @@ export function McpServersSettings() {
   const [revokeTarget, setRevokeTarget] = useState<string | null>(null);
 
   function startNew() {
-    setForm(emptyForm);
+    setForm({ ...emptyForm, visibility: canManage ? "shared" : "personal" });
     setEditor({ kind: "new", draftId: crypto.randomUUID() });
   }
 
@@ -643,7 +702,15 @@ export function McpServersSettings() {
     setSaving(true);
 
     try {
+      // Only admins choose visibility; a member's server is always personal to them.
+      // An edit sends it only when it changed.
+      const savedVisibility =
+        saveOwner.kind === "existing"
+          ? (servers.find((s) => s.id === saveOwner.id)?.visibility ?? "shared")
+          : null;
+      const sendVisibility = canManage && form.visibility !== savedVisibility;
       const common = {
+        ...(sendVisibility ? { visibility: form.visibility } : {}),
         name: form.name.trim(),
         enabled: form.enabled,
         repoScopes:
@@ -755,7 +822,7 @@ export function McpServersSettings() {
     <div>
       <div className="flex items-center justify-between mb-1">
         <h2 className="text-xl font-semibold text-foreground">MCP Servers</h2>
-        {canManage && (
+        {canManageOwn && (
           <Button onClick={startNew} variant="outline" size="sm">
             <span className="inline-flex items-center gap-1">
               <PlusIcon className="w-3.5 h-3.5" />
@@ -765,7 +832,8 @@ export function McpServersSettings() {
         )}
       </div>
       <p className="text-sm text-muted-foreground mb-6">
-        Configure Model Context Protocol servers that are available to agent sessions.
+        Configure Model Context Protocol servers that are available to agent sessions. A personal
+        server loads only into your own sessions and is hidden from everyone else.
       </p>
 
       {/* New server form */}
@@ -785,6 +853,12 @@ export function McpServersSettings() {
               </svg>
             </Button>
           </div>
+          {canManage && (
+            <McpVisibilityChoice
+              value={form.visibility}
+              onChange={(visibility) => setForm({ ...form, visibility })}
+            />
+          )}
           <McpServerForm
             form={form}
             setForm={setForm}
@@ -814,6 +888,7 @@ export function McpServersSettings() {
         <div className="space-y-2">
           {servers.map((server) => {
             const isExpanded = editor?.kind === "existing" && editor.id === server.id;
+            const manageable = mayManage(server);
             return (
               <div
                 key={server.id}
@@ -828,8 +903,8 @@ export function McpServersSettings() {
                   <button
                     type="button"
                     className="flex items-center gap-3 min-w-0 cursor-pointer text-left"
-                    onClick={() => canManage && startEdit(server)}
-                    disabled={!canManage}
+                    onClick={() => manageable && startEdit(server)}
+                    disabled={!manageable}
                   >
                     <ChevronRightIcon
                       className={`w-3 h-3 text-muted-foreground shrink-0 transition-transform ${
@@ -842,8 +917,11 @@ export function McpServersSettings() {
                       <TerminalIcon className="w-4 h-4 text-muted-foreground shrink-0" />
                     )}
                     <div className="min-w-0">
-                      <div className="text-sm font-medium text-foreground truncate">
-                        {server.name}
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span className="text-sm font-medium text-foreground truncate">
+                          {server.name}
+                        </span>
+                        <McpVisibilityBadge server={server} />
                       </div>
                       <div className="text-xs text-muted-foreground truncate">
                         {server.type === "remote" ? server.url : server.command?.join(" ")}
@@ -861,7 +939,7 @@ export function McpServersSettings() {
                     </div>
                   </button>
 
-                  {canManage && (
+                  {manageable && (
                     <div className="flex items-center gap-1 shrink-0">
                       <Switch
                         checked={server.enabled}
@@ -871,7 +949,7 @@ export function McpServersSettings() {
                       {/* The control plane revokes connections only once the server is disabled.
                           Grants from an earlier personal OAuth mode outlive a mode change and
                           still block deletion, so every disabled remote server offers this. */}
-                      {server.type === "remote" && !server.enabled && (
+                      {canManage && server.type === "remote" && !server.enabled && (
                         <button
                           type="button"
                           onClick={() => setRevokeTarget(server.id)}
@@ -894,6 +972,12 @@ export function McpServersSettings() {
                 {/* Expanded edit form */}
                 {isExpanded && (
                   <div className="px-4 pb-4 pt-3 border-t border-border-muted space-y-4">
+                    {canManage && (
+                      <McpVisibilityChoice
+                        value={form.visibility}
+                        onChange={(visibility) => setForm({ ...form, visibility })}
+                      />
+                    )}
                     <McpServerForm
                       form={form}
                       setForm={setForm}
@@ -924,7 +1008,7 @@ export function McpServersSettings() {
       )}
 
       {/* Delete confirmation dialog */}
-      <AlertDialog open={canManage && !!deleteTarget} onOpenChange={() => setDeleteTarget(null)}>
+      <AlertDialog open={canManageOwn && !!deleteTarget} onOpenChange={() => setDeleteTarget(null)}>
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>Delete MCP server</AlertDialogTitle>

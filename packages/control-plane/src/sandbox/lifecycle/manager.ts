@@ -882,7 +882,10 @@ export class SandboxLifecycleManager
       const prebuiltImageId: string | null = selectedImage?.providerImageId ?? null;
       const prebuiltImageSha: string | null = selectedImage?.primaryBaseSha ?? null;
 
-      const mcpDefinitions = await this.launchContext.loadMcpServers(repositories);
+      const mcpDefinitions = await this.launchContext.loadMcpServers(
+        repositories,
+        session.session_name || session.id
+      );
       const mcpServers = this.launchMcpServers(mcpDefinitions, {
         sessionId: session.session_name || session.id,
         sandboxToken: sandboxAuthToken,
@@ -1247,7 +1250,10 @@ export class SandboxLifecycleManager
       const vncEnabled = session.vnc_enabled === 1;
       const agentSlackNotifyEnabled =
         await this.launchContext.resolveAgentSlackNotifyEnabled(session);
-      const mcpDefinitions = await this.launchContext.loadMcpServers(repositories);
+      const mcpDefinitions = await this.launchContext.loadMcpServers(
+        repositories,
+        session.session_name || session.id
+      );
       const mcpServers = this.launchMcpServers(mcpDefinitions, {
         sessionId: session.session_name || session.id,
         sandboxToken: sandboxAuthToken,

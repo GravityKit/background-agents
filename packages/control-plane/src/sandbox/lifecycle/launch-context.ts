@@ -29,9 +29,13 @@ export interface SandboxLaunchContextReader {
 }
 
 export interface McpServerLookup {
-  /** A scoped server applies when any member matches; empty for repo-less sessions. */
+  /**
+   * A scoped server applies when any member matches; empty for repo-less sessions. A personal
+   * server applies only to sessions its owner owns (`sessionId` names the session).
+   */
   getForLaunch(
-    repositories: Array<{ repoOwner: string; repoName: string }>
+    repositories: Array<{ repoOwner: string; repoName: string }>,
+    sessionId: string
   ): Promise<McpServerConfig[]>;
 }
 
@@ -219,12 +223,14 @@ export class SandboxLaunchContext {
   }
 
   async loadMcpServers(
-    repositories: SessionRepositoryInfo[]
+    repositories: SessionRepositoryInfo[],
+    sessionId: string
   ): Promise<McpServerConfig[] | undefined> {
     try {
       if (!this.config.mcpServerLookup) return undefined;
       const servers = await this.config.mcpServerLookup.getForLaunch(
-        repositories.map(({ repoOwner, repoName }) => ({ repoOwner, repoName }))
+        repositories.map(({ repoOwner, repoName }) => ({ repoOwner, repoName })),
+        sessionId
       );
       this.getLogger().info("MCP servers loaded", {
         event: "mcp.loaded",

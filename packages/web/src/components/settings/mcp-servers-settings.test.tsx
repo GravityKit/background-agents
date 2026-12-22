@@ -623,4 +623,77 @@ describe("McpServersSettings", () => {
     });
     expect(sent).not.toHaveProperty("oauth");
   });
+
+  describe("personal servers", () => {
+    const ownPersonal: McpServerMetadata = {
+      ...servers[0],
+      id: "server-mine",
+      name: "My AutoMem",
+      type: "local",
+      url: undefined,
+      command: ["npx", "-y", "@verygoodplugins/mcp-automem"],
+      visibility: "personal",
+      isMine: true,
+    };
+
+    afterEach(() => {
+      const index = servers.indexOf(ownPersonal);
+      if (index >= 0) servers.splice(index, 1);
+    });
+
+    it("lets a member add a personal server without choosing visibility", async () => {
+      mocks.allowedPermissions = new Set(["mcp_servers.read", "mcp_servers.manage_own"]);
+      mocks.createMcpServer.mockResolvedValue({ ...ownPersonal, id: "new" });
+      const user = userEvent.setup();
+      render(<McpServersSettings />);
+
+      await user.click(screen.getByRole("button", { name: /Add Server/ }));
+      expect(
+        screen.queryByRole("group", { name: "MCP server visibility" })
+      ).not.toBeInTheDocument();
+      await user.type(screen.getByPlaceholderText("e.g. playwright, context7"), "automem");
+      await user.click(screen.getByRole("button", { name: "Remote" }));
+      await user.type(
+        screen.getByPlaceholderText("https://mcp.example.com/sse"),
+        "https://m.example.com"
+      );
+      await user.click(screen.getAllByRole("button", { name: "Add Server" }).at(-1)!);
+
+      await waitFor(() => expect(mocks.createMcpServer).toHaveBeenCalled());
+      // The control plane makes a member's server personal to them.
+      expect(mocks.createMcpServer.mock.calls.at(-1)![0]).not.toHaveProperty("visibility");
+    });
+
+    it("lets a member manage only their own personal servers", () => {
+      servers.push(ownPersonal);
+      mocks.allowedPermissions = new Set(["mcp_servers.read", "mcp_servers.manage_own"]);
+      render(<McpServersSettings />);
+
+      expect(screen.getByRole("button", { name: /Server A/ })).toBeDisabled();
+      expect(within(serverRow(/Server A/)).queryByRole("switch")).not.toBeInTheDocument();
+      expect(screen.getByRole("button", { name: /My AutoMem/ })).toBeEnabled();
+      expect(within(serverRow(/My AutoMem/)).getByRole("switch")).toBeInTheDocument();
+      expect(within(serverRow(/My AutoMem/)).getByText("Personal")).toBeInTheDocument();
+      expect(within(serverRow(/Server A/)).getByText("Shared")).toBeInTheDocument();
+    });
+
+    it("lets an admin create a personal server", async () => {
+      mocks.createMcpServer.mockResolvedValue({ ...ownPersonal, id: "new" });
+      const user = userEvent.setup();
+      render(<McpServersSettings />);
+
+      await user.click(screen.getByRole("button", { name: /Add Server/ }));
+      await user.click(screen.getByRole("button", { name: "Personal (only my sessions)" }));
+      await user.type(screen.getByPlaceholderText("e.g. playwright, context7"), "automem");
+      await user.click(screen.getByRole("button", { name: "Remote" }));
+      await user.type(
+        screen.getByPlaceholderText("https://mcp.example.com/sse"),
+        "https://m.example.com"
+      );
+      await user.click(screen.getAllByRole("button", { name: "Add Server" }).at(-1)!);
+
+      await waitFor(() => expect(mocks.createMcpServer).toHaveBeenCalled());
+      expect(mocks.createMcpServer.mock.calls.at(-1)![0]).toMatchObject({ visibility: "personal" });
+    });
+  });
 });

@@ -8,8 +8,14 @@ import {
   McpServerCredentialsUnreadableError,
   McpServerStore,
   McpServerValidationError,
+  isMcpServerAvailableTo,
   type McpServerMetadataOptions,
+  type McpServerOwnership,
 } from "../db/mcp-servers";
+import type {
+  McpServerMetadata,
+  McpServerVisibility,
+} from "@open-inspect/shared/types/integrations";
 import { Hono } from "hono";
 import type { Env } from "../types";
 import { createLogger } from "../logger";
@@ -26,6 +32,7 @@ import {
   type RequestContext,
   json,
   error,
+  permissionRequirement,
   requirePermission,
 } from "./shared";
 
@@ -37,9 +44,93 @@ const logger = createLogger("router:mcp-servers");
  * `*.secrets.manage`; readers get metadata without them.
  */
 function metadataOptions(ctx: RequestContext): McpServerMetadataOptions {
+  const permissions = ctx.authorization?.permissions ?? [];
   return {
-    includeCredentialKeys: ctx.authorization?.permissions.includes("mcp_servers.manage") ?? false,
+    includeCredentialKeys:
+      permissions.includes("mcp_servers.manage") || permissions.includes("mcp_servers.manage_own"),
   };
+}
+
+/** The acting user, if the principal is (or acts for) one. */
+function principalUserId(ctx: RequestContext): string | null {
+  const principal = ctx.principal;
+  return principal && "userId" in principal ? principal.userId : null;
+}
+
+/**
+ * Who is managing servers, and how far: shared servers need `mcp_servers.manage`; a user's own
+ * personal servers need `mcp_servers.manage_own` (or `manage`).
+ */
+interface McpManager {
+  userId: string | null;
+  canManageShared: boolean;
+}
+
+function mcpManager(ctx: RequestContext): McpManager | Response {
+  const permissions = ctx.authorization?.permissions ?? [];
+  const canManageShared = permissions.includes("mcp_servers.manage");
+  const userId = principalUserId(ctx);
+  const canManageOwn =
+    userId !== null && (canManageShared || permissions.includes("mcp_servers.manage_own"));
+  if (!canManageShared && !canManageOwn) return error("Forbidden", 403);
+  return { userId, canManageShared };
+}
+
+/** Whether the manager may change this server: their own personal one, or shared with `manage`. */
+function mayManage(manager: McpManager, server: McpServerMetadata): boolean {
+  return (server.visibility ?? "shared") === "personal"
+    ? server.ownerUserId === manager.userId
+    : manager.canManageShared;
+}
+
+/**
+ * What callers see: `isMine` on their own personal servers, and stored credential names only on
+ * servers they may manage.
+ */
+function present(
+  server: McpServerMetadata,
+  viewerUserId: string | null,
+  manager: McpManager | null
+): McpServerMetadata {
+  const isMine = server.visibility === "personal" && server.ownerUserId === viewerUserId;
+  const { credentialKeys, ...rest } = server;
+  const showKeys = credentialKeys !== undefined && manager !== null && mayManage(manager, server);
+  return { ...rest, ...(showKeys ? { credentialKeys } : {}), isMine };
+}
+
+function optionalManager(ctx: RequestContext): McpManager | null {
+  const manager = mcpManager(ctx);
+  return manager instanceof Response ? null : manager;
+}
+
+/**
+ * The ownership a new or re-owned server gets. Shared-server managers choose (shared by default
+ * on create); everyone else gets personal servers only.
+ */
+function requestedOwnership(
+  manager: McpManager,
+  requested: McpServerVisibility | undefined,
+  onCreate: boolean
+): McpServerOwnership | Response | undefined {
+  if (!manager.canManageShared) {
+    if (!onCreate) {
+      return requested === undefined
+        ? undefined
+        : error("Only workspace admins can change MCP server visibility", 403);
+    }
+    if (requested === "shared") {
+      return error("Only workspace admins can create shared MCP servers", 403);
+    }
+    return { visibility: "personal", ownerUserId: manager.userId };
+  }
+  const visibility = requested ?? (onCreate ? "shared" : undefined);
+  if (visibility === undefined) return undefined;
+  if (visibility === "personal" && !manager.userId) {
+    return error("A personal MCP server needs a signed-in owner", 400);
+  }
+  return visibility === "personal"
+    ? { visibility, ownerUserId: manager.userId }
+    : { visibility: "shared", ownerUserId: null };
 }
 
 async function handleListMcpServers(
@@ -54,7 +145,11 @@ async function handleListMcpServers(
   const repo = url.searchParams.get("repo") ?? undefined;
 
   const store = new McpServerStore(ctx.db, requireRepoSecretsEncryptionKey(env));
-  const servers = await store.list(repo, metadataOptions(ctx));
+  const viewer = principalUserId(ctx);
+  const manager = optionalManager(ctx);
+  const servers = (await store.list(repo, metadataOptions(ctx), viewer)).map((server) =>
+    present(server, viewer, manager)
+  );
   logger.info("MCP servers listed", {
     event: "mcp_server.list",
     request_id: ctx.request_id,
@@ -74,8 +169,11 @@ async function handleGetMcpServer(
   if (!ctx.db) return error("Database not configured", 503);
 
   const store = new McpServerStore(ctx.db, requireRepoSecretsEncryptionKey(env));
-  const server = await store.get(id, metadataOptions(ctx));
-  if (!server) return error("MCP server not found", 404);
+  const found = await store.get(id, metadataOptions(ctx));
+  const viewer = principalUserId(ctx);
+  // Another user's personal server is hidden from everyone, admins included.
+  if (!found || !isMcpServerAvailableTo(found, viewer)) return error("MCP server not found", 404);
+  const server = present(found, viewer, optionalManager(ctx));
   logger.info("MCP server retrieved", {
     event: "mcp_server.get",
     request_id: ctx.request_id,
@@ -99,11 +197,19 @@ async function handleCreateMcpServer(
     "Invalid MCP server configuration"
   );
   if (parsed instanceof Response) return parsed;
+  const manager = mcpManager(ctx);
+  if (manager instanceof Response) return manager;
+  const ownership = requestedOwnership(manager, parsed.visibility, true);
+  if (ownership instanceof Response) return ownership;
 
   const encryptionKey = requireRepoSecretsEncryptionKey(env);
   try {
     const store = new McpServerStore(ctx.db, encryptionKey, createOAuthProfileResolver());
-    const server = await store.create(parsed, metadataOptions(ctx));
+    const server = present(
+      await store.create(parsed, metadataOptions(ctx), ownership),
+      manager.userId,
+      manager
+    );
     logger.info("MCP server created", {
       event: "mcp_server.created",
       request_id: ctx.request_id,
@@ -135,13 +241,25 @@ async function handleUpdateMcpServer(
     "Invalid MCP server configuration"
   );
   if (parsed instanceof Response) return parsed;
+  const manager = mcpManager(ctx);
+  if (manager instanceof Response) return manager;
+  const ownership = requestedOwnership(manager, parsed.visibility, false);
+  if (ownership instanceof Response) return ownership;
 
   const encryptionKey = requireRepoSecretsEncryptionKey(env);
   try {
     const store = new McpServerStore(ctx.db, encryptionKey, createOAuthProfileResolver());
-    const { revision, ...patch } = parsed;
-    const updated = await store.update(id, patch, revision, metadataOptions(ctx));
-    if (!updated) return error("MCP server not found", 404);
+    const existing = await store.get(id);
+    if (!existing || !isMcpServerAvailableTo(existing, manager.userId)) {
+      return error("MCP server not found", 404);
+    }
+    if (!mayManage(manager, existing)) {
+      return error("Only workspace admins can change shared MCP servers", 403);
+    }
+    const { revision, visibility: _visibility, ...patch } = parsed;
+    const stored = await store.update(id, patch, revision, metadataOptions(ctx), ownership);
+    if (!stored) return error("MCP server not found", 404);
+    const updated = present(stored, manager.userId, manager);
 
     logger.info("MCP server updated", {
       event: "mcp_server.updated",
@@ -179,7 +297,16 @@ async function handleDeleteMcpServer(
   const { id } = params;
   if (!ctx.db) return error("Database not configured", 503);
 
+  const manager = mcpManager(ctx);
+  if (manager instanceof Response) return manager;
   const store = new McpServerStore(ctx.db, requireRepoSecretsEncryptionKey(env));
+  const existing = await store.get(id);
+  if (!existing || !isMcpServerAvailableTo(existing, manager.userId)) {
+    return error("MCP server not found", 404);
+  }
+  if (!mayManage(manager, existing)) {
+    return error("Only workspace admins can delete shared MCP servers", 403);
+  }
   let deleted: boolean;
   try {
     deleted = await store.delete(id);
@@ -202,9 +329,19 @@ const MCP_READ = admit({
   ...GITHUB_USER_OR_SERVICE_ROUTE,
   authorization: requirePermission("mcp_servers.read"),
 });
+/**
+ * Server management open to anyone who may manage their own servers. Admission needs only
+ * `mcp_servers.read`; each handler then requires `manage_own` or `manage` through
+ * {@link mcpManager} and per-server rules through {@link mayManage}. Audited like `manage`.
+ */
 const MCP_MANAGE = admit({
   ...GITHUB_USER_OR_SERVICE_ROUTE,
-  authorization: requirePermission("mcp_servers.manage"),
+  authorization: {
+    kind: "active-user",
+    allOf: [permissionRequirement("mcp_servers.read")],
+    auditAllowed: true,
+    service: { kind: "actor" },
+  },
 });
 const MCP_REVOKE = admit({
   ...SCM_AGNOSTIC_HUMAN_USER_ROUTE,
@@ -220,7 +357,9 @@ async function handleRevokeMcpConnections(
 ): Promise<Response> {
   const registry = new McpServerStore(ctx.db, requireRepoSecretsEncryptionKey(env));
   const server = await registry.get(params.id);
-  if (!server) return error("MCP server not found", 404);
+  if (!server || !isMcpServerAvailableTo(server, ctx.principal.userId)) {
+    return error("MCP server not found", 404);
+  }
   if (server.enabled) return error("Disable this MCP server before revoking its connections", 409);
   try {
     await new McpConnectionStore(ctx.db, requireTokenEncryptionKey(env)).disconnectServer(

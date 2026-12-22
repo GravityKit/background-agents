@@ -64,6 +64,38 @@ interface McpServerRow {
   enabled: number;
   created_at: number;
   updated_at: number;
+  /** Absent only on databases without migration 0116. */
+  owner_user_id?: string | null;
+  visibility?: string | null;
+}
+
+/** Who a server belongs to: shared rows name no owner, personal rows always do. */
+export interface McpServerOwnership {
+  visibility: "shared" | "personal";
+  ownerUserId: string | null;
+}
+
+function rowOwnership(row: McpServerRow): McpServerOwnership {
+  return row.visibility === "personal"
+    ? { visibility: "personal", ownerUserId: row.owner_user_id ?? null }
+    : { visibility: "shared", ownerUserId: null };
+}
+
+function normalizeOwnership(ownership: McpServerOwnership | undefined): McpServerOwnership {
+  if (ownership?.visibility !== "personal") return { visibility: "shared", ownerUserId: null };
+  if (!ownership.ownerUserId) {
+    throw new McpServerValidationError("A personal MCP server requires an owner");
+  }
+  return ownership;
+}
+
+/** Whether `userId` may see, manage-as-owner and run the server: shared, or personal and theirs. */
+export function isMcpServerAvailableTo(
+  server: { visibility?: "shared" | "personal"; ownerUserId?: string | null },
+  userId: string | null | undefined
+): boolean {
+  if ((server.visibility ?? "shared") === "shared") return true;
+  return Boolean(userId) && server.ownerUserId === userId;
 }
 
 function parseRepoScopes(raw: string | null): string[] | null {
@@ -143,6 +175,7 @@ function rowToConfig(row: McpServerRow, payload: Record<string, string>): McpSer
     repoScopes: parseRepoScopes(row.repo_scope),
     enabled: row.enabled === 1,
     ...rowAuth(row),
+    ...rowOwnership(row),
   };
 }
 
@@ -188,6 +221,7 @@ function rowToMetadata(row: McpServerRow, credentialKeys?: string[]): McpServerM
     repoScopes: parseRepoScopes(row.repo_scope),
     enabled: row.enabled === 1,
     ...rowAuth(row),
+    ...rowOwnership(row),
   };
 }
 
@@ -320,21 +354,27 @@ export class McpServerStore {
     return rowToMetadata(row, Object.keys(await this.decryptEnv(row.env, row.id)));
   }
 
+  /**
+   * Servers visible to `viewerUserId`: every shared server plus the viewer's own personal ones.
+   * Other users' personal servers are never listed, whatever the viewer's role; null lists shared
+   * servers only.
+   */
   async list(
     repoScope?: string,
-    options: McpServerMetadataOptions = {}
+    options: McpServerMetadataOptions = {},
+    viewerUserId: string | null = null
   ): Promise<McpServerMetadata[]> {
     const { results } = await this.db
       .prepare("SELECT * FROM mcp_servers ORDER BY name")
       .all<McpServerRow>();
     const normalized = repoScope?.toLowerCase();
-    const rows =
-      normalized === undefined
-        ? results
-        : results.filter((row) => {
-            const scopes = parseRepoScopes(row.repo_scope);
-            return !scopes || scopes.some((s) => s.toLowerCase() === normalized);
-          });
+    const rows = results
+      .filter((row) => isMcpServerAvailableTo(rowOwnership(row), viewerUserId))
+      .filter((row) => {
+        if (normalized === undefined) return true;
+        const scopes = parseRepoScopes(row.repo_scope);
+        return !scopes || scopes.some((s) => s.toLowerCase() === normalized);
+      });
     return Promise.all(rows.map((row) => this.toMetadata(row, options)));
   }
 
@@ -348,8 +388,11 @@ export class McpServerStore {
 
   async create(
     config: ValidatedCreateMcpServerInput,
-    options: McpServerMetadataOptions = {}
+    options: McpServerMetadataOptions = {},
+    /** Defaults to shared. */
+    ownership?: McpServerOwnership
   ): Promise<McpServerMetadata> {
+    const owner = normalizeOwnership(ownership);
     const id = generateId();
     const now = Date.now();
     const repoScopes = normalizeRepoScopes(config.repoScopes);
@@ -381,8 +424,8 @@ export class McpServerStore {
     try {
       await this.db
         .prepare(
-          `INSERT INTO mcp_servers (id, name, type, command, url, env, repo_scope, enabled, created_at, updated_at, auth_mode, managed_routing, oauth_profile)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          `INSERT INTO mcp_servers (id, name, type, command, url, env, repo_scope, enabled, created_at, updated_at, auth_mode, managed_routing, oauth_profile, visibility, owner_user_id)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
         )
         .bind(
           id,
@@ -397,7 +440,9 @@ export class McpServerStore {
           now,
           authMode,
           managedRouting ? 1 : 0,
-          oauth ? JSON.stringify(oauth) : null
+          oauth ? JSON.stringify(oauth) : null,
+          owner.visibility,
+          owner.ownerUserId
         )
         .run();
     } catch (err) {
@@ -418,7 +463,9 @@ export class McpServerStore {
     id: string,
     patch: ValidatedUpdateMcpServerInput,
     expectedRevision?: number,
-    options: McpServerMetadataOptions = {}
+    options: McpServerMetadataOptions = {},
+    /** A new owner; omitted keeps the stored one. `patch.visibility` is ignored here. */
+    ownership?: McpServerOwnership
   ): Promise<McpServerMetadata | null> {
     const row = await this.db
       .prepare("SELECT * FROM mcp_servers WHERE id = ?")
@@ -508,7 +555,13 @@ export class McpServerStore {
       oauth = await this.resolveOAuthProfile!(mergedUrl!, patch.oauth ?? null, oldAuth.oauth);
       validateAuth(mergedType, authMode, managedRouting, mergedUrl, oauth, hasHeaders);
     }
+    const oldOwner = rowOwnership(row);
+    const owner = ownership ? normalizeOwnership(ownership) : oldOwner;
+    // A new owner changes which sessions may use the server, so relays bound under the old one
+    // must stop (auth_revision below).
     const authChanged =
+      owner.visibility !== oldOwner.visibility ||
+      owner.ownerUserId !== oldOwner.ownerUserId ||
       authMode !== oldAuth.authMode ||
       (mergedType === "remote" ? mergedUrl : null) !== row.url ||
       mergedType !== row.type ||
@@ -521,7 +574,7 @@ export class McpServerStore {
 
     try {
       const statement = this.db.prepare(
-        `UPDATE mcp_servers SET name = ?, type = ?, command = ?, url = ?, env = ?, repo_scope = ?, enabled = ?, updated_at = ?, auth_mode = ?, managed_routing = ?, oauth_profile = ?, auth_revision = auth_revision + ?, revision = revision + 1
+        `UPDATE mcp_servers SET name = ?, type = ?, command = ?, url = ?, env = ?, repo_scope = ?, enabled = ?, updated_at = ?, auth_mode = ?, managed_routing = ?, oauth_profile = ?, visibility = ?, owner_user_id = ?, auth_revision = auth_revision + ?, revision = revision + 1
          WHERE id = ? AND revision = COALESCE(?, revision)
          RETURNING *`
       );
@@ -538,6 +591,8 @@ export class McpServerStore {
           authMode,
           managedRouting ? 1 : 0,
           oauth ? JSON.stringify(oauth) : null,
+          owner.visibility,
+          owner.ownerUserId,
           authChanged ? 1 : 0,
           id,
           expectedRevision ?? row.revision
@@ -563,15 +618,19 @@ export class McpServerStore {
    * Pass an empty list for repo-less sessions (unscoped servers only).
    * Servers the control plane proxies (managed routing, which every personal
    * OAuth server uses) come without their stored credentials.
+   * A personal server applies only when `sessionOwnerUserId` is its owner; for everyone else it
+   * is left out silently, as if it did not exist.
    */
   async getForLaunch(
-    repositories: Array<{ repoOwner: string; repoName: string }>
+    repositories: Array<{ repoOwner: string; repoName: string }>,
+    sessionOwnerUserId: string | null = null
   ): Promise<McpServerConfig[]> {
     const names = new Set(repositories.map((r) => `${r.repoOwner}/${r.repoName}`.toLowerCase()));
     const { results } = await this.db
       .prepare("SELECT * FROM mcp_servers WHERE enabled = 1 ORDER BY name")
       .all<McpServerRow>();
     const rows = results.filter((row) => {
+      if (!isMcpServerAvailableTo(rowOwnership(row), sessionOwnerUserId)) return false;
       const scopes = parseRepoScopes(row.repo_scope);
       return !scopes || scopes.some((scope) => names.has(scope.toLowerCase()));
     });

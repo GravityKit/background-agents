@@ -70,8 +70,11 @@ type ProviderAuthorizationTarget =
   | {
       operation: "create";
       displayName: string;
-      /** Visibility of the account this authorization creates; personal ones belong to userId. */
-      accountVisibility: "shared" | "personal";
+      /**
+       * Visibility of the account this authorization creates; personal ones belong to userId.
+       * Missing means shared.
+       */
+      accountVisibility?: "shared" | "personal";
     }
   | {
       operation: "reconnect";

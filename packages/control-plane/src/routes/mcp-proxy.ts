@@ -6,7 +6,8 @@ import { SCM_AGNOSTIC_SANDBOX_ROUTE, NO_AUTHORIZATION, type RequestContext } fro
 import type { Env } from "../types";
 import { SessionInternalPaths } from "../session/contracts";
 import type { McpProxySnapshot } from "../session/mcp-context";
-import { McpServerStore } from "../db/mcp-servers";
+import { isMcpServerAvailableTo, McpServerStore } from "../db/mcp-servers";
+import { sessionOwnerUserId } from "../db/session-owner";
 import { McpConnectionStore } from "../db/mcp-connections";
 import { McpOAuthService } from "../mcp/oauth";
 import { relayMcpRequest, readMcpBody } from "../mcp/relay";
@@ -65,6 +66,9 @@ async function proxy(
         server.authMode !== snapshot.authMode
       )
         throw new McpError("mcp_context_changed", 409);
+      // A personal server serves only sessions its owner owns.
+      if (!isMcpServerAvailableTo(server, await sessionOwnerUserId(ctx.db, params.id)))
+        throw new McpError("mcp_denied");
       const names = new Set(
         snapshot.repositories.map((r) => `${r.repoOwner}/${r.repoName}`.toLowerCase())
       );

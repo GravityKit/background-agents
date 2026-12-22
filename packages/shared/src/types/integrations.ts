@@ -780,6 +780,8 @@ export interface McpServerConfig {
   authRevision?: number;
   managedRouting?: boolean;
   oauth?: McpOAuthProfile | null;
+  visibility?: McpServerVisibility;
+  ownerUserId?: string | null;
 }
 
 /** Managed entries are constructed by allowlisting, never by spreading a registry object. */
@@ -790,10 +792,22 @@ export const mcpServerTypeSchema = z.enum(["local", "remote"]);
 export const mcpServerCommandSchema = z.array(z.string()).min(1);
 export const mcpServerCredentialMapSchema = z.record(z.string(), z.string());
 
+/**
+ * Who an MCP server serves. Shared servers load into every session they apply to; a personal
+ * server is visible to, managed by and loaded only into sessions owned by its owner.
+ */
+export const mcpServerVisibilitySchema = z.enum(["shared", "personal"]);
+export type McpServerVisibility = z.infer<typeof mcpServerVisibilitySchema>;
+
 const mcpServerCommonFields = {
   name: z.string().trim().min(1),
   repoScopes: z.array(z.string()).nullable().optional(),
   enabled: z.boolean().optional(),
+  /**
+   * Admins choose (shared by default); everyone else creates personal servers. On update, only
+   * admins may change it, and personal always means personal to the admin making the change.
+   */
+  visibility: mcpServerVisibilitySchema.optional(),
 };
 
 export const createMcpServerInputSchema = z.discriminatedUnion("type", [
@@ -876,6 +890,11 @@ export interface McpServerMetadata {
   authRevision?: number;
   managedRouting?: boolean;
   oauth?: McpOAuthProfile | null;
+  /** Absent from control planes that predate personal servers; treat as shared. */
+  visibility?: McpServerVisibility;
+  ownerUserId?: string | null;
+  /** True when the server is personal to the requesting user. */
+  isMine?: boolean;
 }
 
 export const INTEGRATION_DEFINITIONS: {

@@ -1,4 +1,5 @@
 import type { SqlDatabase } from "../db/sql-database";
+import { sessionOwnerUserId } from "../db/session-owner";
 import {
   ModelProviderAccountStore,
   type ModelProviderAccount,
@@ -23,18 +24,6 @@ export async function firstUnusablePersonalBinding(
     if (account && !isProviderAccountUsableBy(account, userId)) return binding;
   }
   return null;
-}
-
-/** The session's owner (`sessions.user_id`), or null for an ownerless or unknown session. */
-export async function sessionOwnerUserId(
-  db: SqlDatabase,
-  sessionId: string
-): Promise<string | null> {
-  const row = await db
-    .prepare("SELECT user_id FROM sessions WHERE id = ?")
-    .bind(sessionId)
-    .first<{ user_id: string | null }>();
-  return row?.user_id ?? null;
 }
 
 /**

@@ -4,7 +4,7 @@ import { admit, dispatch } from "../routing/admit";
 import type { ControlPlaneHonoEnv } from "../routing/hono-env";
 import { ACTIVE_SELF, SCM_AGNOSTIC_HUMAN_USER_ROUTE, type UserRouteContext } from "./shared";
 import type { Env } from "../types";
-import { McpServerStore } from "../db/mcp-servers";
+import { isMcpServerAvailableTo, McpServerStore } from "../db/mcp-servers";
 import { McpConnectionStore } from "../db/mcp-connections";
 import { McpOAuthService } from "../mcp/oauth";
 import { McpError, mcpErrorResponse } from "../mcp/errors";
@@ -31,7 +31,7 @@ async function list(_request: Request, env: Env, _params: object, ctx: UserRoute
   try {
     const { store, registry } = services(ctx, env);
     await store.pruneTransactions(ctx.principal.userId);
-    const servers = await registry.list();
+    const servers = await registry.list(undefined, {}, ctx.principal.userId);
     const candidates = await Promise.all(
       servers.map(async (server) => {
         const row = await store.get(ctx.principal.userId, server.id);
@@ -64,7 +64,9 @@ async function connect(
 ) {
   try {
     const { registry, oauth } = services(ctx, env);
-    const server = await registry.get(params.serverId);
+    const found = await registry.get(params.serverId);
+    // Another user's personal server reads as missing.
+    const server = found && isMcpServerAvailableTo(found, ctx.principal.userId) ? found : null;
     if (!server || !ctx.authentication?.credentialId) {
       log.warn("MCP connection refused", {
         event: "mcp_connect.refused",

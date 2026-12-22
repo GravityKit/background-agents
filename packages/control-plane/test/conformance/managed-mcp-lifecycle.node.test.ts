@@ -237,6 +237,8 @@ describe("managed MCP connection lifecycle", { concurrent: false }, () => {
         authRevision: baseline!.authRevision,
         // Managers see stored credential names; a user OAuth server stores none.
         credentialKeys: [],
+        // The route says whether the viewer owns the server; a shared server is nobody's.
+        isMine: false,
       });
       expect(await f.store.get(USERS.alice, f.server.id)).toEqual(grant);
       const listed = await f.request("/mcp-connections");

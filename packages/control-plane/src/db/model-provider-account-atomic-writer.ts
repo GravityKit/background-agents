@@ -421,7 +421,7 @@ export class D1ModelProviderAccountAtomicWriter implements ModelProviderAccountA
           input.now,
           input.now,
           serializeProviderAccountMetadata(input.metadata),
-          input.authorization.accountVisibility,
+          input.authorization.accountVisibility ?? "shared",
           input.authorization.accountVisibility === "personal" ? input.authorization.userId : null,
           ...guardValues,
           input.authorization.provider,
