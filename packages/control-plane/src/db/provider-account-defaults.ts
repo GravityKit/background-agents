@@ -103,6 +103,7 @@ export class ProviderDefaultStore {
                 ?, ?, ?, ?
          FROM model_provider_accounts
          WHERE id = ? AND provider = ? AND status = 'active' AND archived_at IS NULL
+           AND visibility = 'shared'
          ON CONFLICT(provider) DO UPDATE SET
            provider_account_id = excluded.provider_account_id,
            unattended_mode = 'provider_account',
@@ -118,7 +119,9 @@ export class ProviderDefaultStore {
       .bind(provider, provider, actorId, actorId, now, now, providerAccountId, provider)
       .run();
     if (result.meta.changes === 0) {
-      throw new ProviderDefaultConstraintError(`Default requires an active ${provider} connection`);
+      throw new ProviderDefaultConstraintError(
+        `Default requires an active, shared ${provider} connection`
+      );
     }
   }
 
@@ -179,7 +182,7 @@ export class ProviderDefaultStore {
          SELECT ?, id, ${OLDEST_ACTIVE_KEY}, ?, ?, ?, ?
          FROM model_provider_accounts
          WHERE id = ? AND provider = ? AND status = 'active' AND archived_at IS NULL
-           AND auth_kind = 'subscription'
+           AND auth_kind = 'subscription' AND visibility = 'shared'
            AND NOT EXISTS (
              SELECT 1 FROM model_provider_account_defaults WHERE provider = ?
            )

@@ -180,6 +180,14 @@ export function parseProviderAccountMetadata(raw: string | null | undefined) {
   }
 }
 
+/**
+ * Who may select a subscription account. Shared accounts are usable by every member and may be a
+ * provider default; a personal account is usable and manageable only by its owner.
+ */
+export const PROVIDER_ACCOUNT_VISIBILITIES = ["shared", "personal"] as const;
+export const providerAccountVisibilitySchema = z.enum(PROVIDER_ACCOUNT_VISIBILITIES);
+export type ProviderAccountVisibility = z.infer<typeof providerAccountVisibilitySchema>;
+
 export const modelProviderAccountSchema = z.strictObject({
   id: modelProviderAccountIdSchema,
   provider: subscriptionProviderIdSchema,
@@ -193,6 +201,12 @@ export const modelProviderAccountSchema = z.strictObject({
   createdAt: z.number().int().nonnegative(),
   updatedAt: z.number().int().nonnegative(),
   archivedAt: z.number().int().nonnegative().nullable(),
+  /** Absent on rows read before personal accounts existed; treat as shared. */
+  visibility: providerAccountVisibilitySchema.optional(),
+  /** Owner of a personal account; null for shared accounts. */
+  ownerUserId: z.string().min(1).nullable().optional(),
+  /** Set on API responses: true when the account is personal to the requesting user. */
+  isMine: z.boolean().optional(),
   /** Name of the user who connected the account; absent when unknown or not resolved. */
   createdByName: z.string().min(1).nullable().optional(),
   /** Non-secret facts captured from the provider at connect time. */
@@ -319,17 +333,20 @@ export const connectOpenAIModelProviderAccountRequestSchema = z.strictObject({
   displayName: modelProviderAccountDisplayNameSchema,
   refreshToken: credentialStringSchema,
   accountId: externalAccountIdSchema,
+  visibility: providerAccountVisibilitySchema.optional(),
 });
 export const connectXaiModelProviderAccountRequestSchema = z.strictObject({
   provider: z.literal("xai"),
   displayName: modelProviderAccountDisplayNameSchema,
   refreshToken: credentialStringSchema,
+  visibility: providerAccountVisibilitySchema.optional(),
 });
 /** Direct connect with a token minted elsewhere (`claude setup-token` on a workstation). */
 export const connectAnthropicModelProviderAccountRequestSchema = z.strictObject({
   provider: z.literal("anthropic"),
   displayName: modelProviderAccountDisplayNameSchema,
   setupToken: credentialStringSchema,
+  visibility: providerAccountVisibilitySchema.optional(),
 });
 /**
  * Keyless connect: the provider's non-secret fields (the same fields the API-key dialog renders),
@@ -339,11 +356,13 @@ export const connectGoogleVertexModelProviderAccountRequestSchema = z.strictObje
   provider: z.literal("google-vertex"),
   displayName: modelProviderAccountDisplayNameSchema,
   fields: credentialFieldsSchema(keylessSubscriptionFields("google-vertex"), "replace"),
+  visibility: providerAccountVisibilitySchema.optional(),
 });
 export const connectAmazonBedrockModelProviderAccountRequestSchema = z.strictObject({
   provider: z.literal("amazon-bedrock"),
   displayName: modelProviderAccountDisplayNameSchema,
   fields: credentialFieldsSchema(keylessSubscriptionFields("amazon-bedrock"), "replace"),
+  visibility: providerAccountVisibilitySchema.optional(),
 });
 export const connectModelProviderAccountRequestSchema = z.discriminatedUnion("provider", [
   connectOpenAIModelProviderAccountRequestSchema,
@@ -393,6 +412,7 @@ export const startProviderDeviceAuthorizationRequestSchema = z.discriminatedUnio
   z.strictObject({
     operation: z.literal("create"),
     displayName: modelProviderAccountDisplayNameSchema,
+    visibility: providerAccountVisibilitySchema.optional(),
   }),
   z.strictObject({
     operation: z.literal("reconnect"),

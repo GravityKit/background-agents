@@ -24,6 +24,7 @@ import {
   archiveProviderAccount,
   connectProviderAccount,
   reconnectProviderAccount,
+  setProviderAccountVisibility,
   renameProviderAccount,
   runProviderAccountAction,
   setProviderAccountDefault,
@@ -87,7 +88,41 @@ type Connection =
       kind: "configure";
       provider: KeylessSubscriptionProviderId;
       account: ModelProviderAccount | null;
+      visibility?: AccountVisibility;
     };
+
+type AccountVisibility = "shared" | "personal";
+
+/** A new connection with the visibility it is created with. */
+function withVisibility(connection: Connection, visibility: AccountVisibility): Connection {
+  if (connection.kind === "configure") return { ...connection, visibility };
+  if (
+    (connection.kind === "device" || connection.kind === "authorization-code") &&
+    connection.target.operation === "create"
+  ) {
+    return { ...connection, target: { ...connection.target, visibility } } as Connection;
+  }
+  return connection;
+}
+
+/** A Shared or Personal badge; personal accounts are always the viewer's own. */
+function VisibilityBadge({ account }: { account: ModelProviderAccount }) {
+  const personal = account.visibility === "personal";
+  return (
+    <span
+      className={`rounded px-1.5 py-0.5 text-xs ${
+        personal ? "bg-accent text-accent-foreground" : "bg-muted text-muted-foreground"
+      }`}
+      title={
+        personal
+          ? "Only you can see and use this account"
+          : "Everyone in the workspace can use this account"
+      }
+    >
+      {personal ? "Personal" : "Shared"}
+    </span>
+  );
+}
 
 type ConnectionStrategy = {
   add: () => Connection;
@@ -355,7 +390,13 @@ function LegacyReconnectForm({
  */
 export function ProviderAccountsSettings() {
   const { hasPermission } = useCurrentUserAuthorization();
+  // Shared accounts, API keys and defaults.
   const canManage = hasPermission("provider_accounts.manage");
+  // The caller's own personal accounts.
+  const canManageOwn = canManage || hasPermission("provider_accounts.manage_own");
+  // Admins choose; everyone else can only add personal accounts.
+  const [newVisibility, setNewVisibility] = useState<AccountVisibility>("shared");
+  const connectionVisibility: AccountVisibility = canManage ? newVisibility : "personal";
   // Matches the Migrations page's visibility in the settings registry.
   const canMigrate = canManage && hasPermission("global_secrets.manage");
   const { providers, accounts, defaults, loading, error, refresh } = useProviderAccounts();
@@ -417,6 +458,9 @@ export function ProviderAccountsSettings() {
   function renderAccount(account: ModelProviderAccount) {
     const providerDefault = defaults.find((item) => item.provider === account.provider);
     const isDefault = providerDefault?.providerAccountId === account.id;
+    const isPersonal = account.visibility === "personal";
+    // Personal accounts listed here are always the viewer's own.
+    const canManageAccount = isPersonal ? canManageOwn && account.isMine !== false : canManage;
     const externalAccountId = account.externalAccountId;
     const manageUrl = getModelProvider(account.provider)?.subscription?.manageUrl;
     const reconnectLabel = isKeylessSubscriptionProvider(account.provider)
@@ -438,7 +482,7 @@ export function ProviderAccountsSettings() {
               <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                 <InlineAccountName
                   name={account.displayName}
-                  canManage={canManage}
+                  canManage={canManageAccount}
                   saving={saving}
                   onRename={(displayName) =>
                     void run(
@@ -466,6 +510,7 @@ export function ProviderAccountsSettings() {
                     Default
                   </span>
                 )}
+                <VisibilityBadge account={account} />
               </div>
               <p className="mt-2 flex flex-wrap gap-x-1.5 text-xs text-muted-foreground">
                 {accountDetailParts(account).map((part, index) => (
@@ -477,7 +522,7 @@ export function ProviderAccountsSettings() {
               </p>
             </div>
           </div>
-          {canManage && (
+          {canManageAccount && (
             <div className="flex shrink-0 items-center gap-1.5">
               {account.status === "reconnect_required" && (
                 <Button
@@ -540,7 +585,33 @@ export function ProviderAccountsSettings() {
                       Verify
                     </DropdownMenuItem>
                   )}
-                  {account.status === "active" && !isDefault && (
+                  {canManage && !isPersonal && !isDefault && (
+                    <DropdownMenuItem
+                      disabled={saving}
+                      onSelect={() =>
+                        void run(
+                          () => setProviderAccountVisibility(account.id, "personal"),
+                          "Account is now personal to you"
+                        )
+                      }
+                    >
+                      Make personal
+                    </DropdownMenuItem>
+                  )}
+                  {canManage && isPersonal && (
+                    <DropdownMenuItem
+                      disabled={saving}
+                      onSelect={() =>
+                        void run(
+                          () => setProviderAccountVisibility(account.id, "shared"),
+                          "Account shared with the workspace"
+                        )
+                      }
+                    >
+                      Share with workspace
+                    </DropdownMenuItem>
+                  )}
+                  {canManage && !isPersonal && account.status === "active" && !isDefault && (
                     <DropdownMenuItem
                       disabled={saving}
                       onSelect={() =>
@@ -830,7 +901,7 @@ export function ProviderAccountsSettings() {
     const apiKeyRows = renderApiKeyRows(status, name);
     const canConnectApiKey = !!getModelProvider(status.id)?.apiKey;
     const hasConnections = providerAccounts.length > 0 || apiKeyRows.length > 0;
-    const showActions = canManage && (subscriptionProvider || canConnectApiKey);
+    const showActions = (canManageOwn && !!subscriptionProvider) || (canManage && canConnectApiKey);
     return (
       <section
         key={status.id}
@@ -876,7 +947,12 @@ export function ProviderAccountsSettings() {
                     : `Connect ${subscriptionName} subscription`
                 }
                 onClick={() =>
-                  beginConnection(CONNECTION_STRATEGIES[subscriptionProvider.provider].add())
+                  beginConnection(
+                    withVisibility(
+                      CONNECTION_STRATEGIES[subscriptionProvider.provider].add(),
+                      connectionVisibility
+                    )
+                  )
                 }
               >
                 <PlusIcon className="size-4" />
@@ -889,7 +965,7 @@ export function ProviderAccountsSettings() {
                   : `Connect ${subscriptionName} subscription`}
               </Button>
             )}
-            {canConnectApiKey && (
+            {canManage && canConnectApiKey && (
               <Button
                 size="sm"
                 variant="subtle"
@@ -930,9 +1006,41 @@ export function ProviderAccountsSettings() {
       <div>
         <h2 className="text-lg font-semibold text-foreground">Model Providers</h2>
         <p className="mt-1 text-sm text-muted-foreground">
-          Connect each provider by subscription or API key. Connections are installation-wide and
-          credential values are write-only.
+          Connect each provider by subscription or API key. Shared connections are available to
+          everyone; personal subscriptions are visible to and usable by only the person who added
+          them. Credential values are write-only.
         </p>
+        {canManage ? (
+          <div
+            role="group"
+            aria-label="Visibility for new subscriptions"
+            className="mt-3 flex flex-wrap items-center gap-2 text-sm text-foreground"
+          >
+            New subscriptions are
+            <Button
+              size="xs"
+              variant={newVisibility === "shared" ? "primary" : "outline"}
+              aria-pressed={newVisibility === "shared"}
+              onClick={() => setNewVisibility("shared")}
+            >
+              Shared with the workspace
+            </Button>
+            <Button
+              size="xs"
+              variant={newVisibility === "personal" ? "primary" : "outline"}
+              aria-pressed={newVisibility === "personal"}
+              onClick={() => setNewVisibility("personal")}
+            >
+              Personal (only me)
+            </Button>
+          </div>
+        ) : (
+          canManageOwn && (
+            <p className="mt-2 text-sm text-muted-foreground">
+              Subscriptions you connect are personal: only you can see and use them.
+            </p>
+          )
+        )}
       </div>
 
       {canMigrate && statuses.length > 0 && !statuses.some(isProviderConnected) && (
@@ -958,7 +1066,7 @@ export function ProviderAccountsSettings() {
         <div className="space-y-4">{statuses.map((status) => renderProviderCard(status))}</div>
       )}
 
-      {canManage && connection?.kind === "device" && (
+      {canManageOwn && connection?.kind === "device" && (
         <ProviderDeviceAuthorizationDialog
           key={connectionKey(connection.target)}
           target={connection.target}
@@ -975,7 +1083,7 @@ export function ProviderAccountsSettings() {
         />
       )}
 
-      {canManage && connection?.kind === "authorization-code" && (
+      {canManageOwn && connection?.kind === "authorization-code" && (
         <ProviderAuthorizationCodeDialog
           key={connectionKey(connection.target)}
           target={connection.target}
@@ -998,6 +1106,9 @@ export function ProviderAccountsSettings() {
                       provider: "anthropic",
                       displayName: submission.displayName,
                       setupToken: submission.setupToken,
+                      ...(connection.target.operation === "create" && connection.target.visibility
+                        ? { visibility: connection.target.visibility }
+                        : {}),
                     })
                   : reconnectProviderAccount(submission.providerAccountId, {
                       provider: "anthropic",
@@ -1011,11 +1122,12 @@ export function ProviderAccountsSettings() {
         />
       )}
 
-      {canManage && connection?.kind === "configure" && (
+      {canManageOwn && connection?.kind === "configure" && (
         <ProviderConfigureDialog
           key={connection.account?.id ?? "new"}
           provider={connection.provider}
           account={connection.account}
+          visibility={connection.visibility}
           onClose={() => setConnection(null)}
           onSaved={() => {
             setConnection(null);
@@ -1025,7 +1137,7 @@ export function ProviderAccountsSettings() {
         />
       )}
 
-      {canManage && connection?.kind === "legacy-xai" && (
+      {canManageOwn && connection?.kind === "legacy-xai" && (
         <LegacyReconnectForm
           key={connection.account.id}
           account={connection.account}
@@ -1044,7 +1156,10 @@ export function ProviderAccountsSettings() {
         />
       )}
 
-      <AlertDialog open={canManage && !!confirm} onOpenChange={(open) => !open && setConfirm(null)}>
+      <AlertDialog
+        open={canManageOwn && !!confirm}
+        onOpenChange={(open) => !open && setConfirm(null)}
+      >
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>

@@ -121,6 +121,7 @@ vi.mock("@/hooks/use-provider-accounts", () => ({
   reconnectProviderAccount: (...args: unknown[]) => reconnectAccount(...args),
   renameProviderAccount: (...args: unknown[]) => renameAccount(...args),
   setProviderAccountDefault: (...args: unknown[]) => setDefault(...args),
+  setProviderAccountVisibility: (...args: unknown[]) => setVisibility(...args),
   setProviderDefaultApiKey: (...args: unknown[]) => setDefaultApiKey(...args),
   startProviderDeviceAuthorization: (...args: unknown[]) => startAuthorization(...args),
   pollProviderDeviceAuthorization: (...args: unknown[]) => pollAuthorization(...args),
@@ -130,6 +131,7 @@ vi.mock("@/hooks/use-provider-accounts", () => ({
   cancelProviderAuthorizationCode: (...args: unknown[]) => cancelAuthorizationCode(...args),
 }));
 
+const setVisibility = vi.fn();
 let modelProvidersResult: ModelProviderConnectionStatus[];
 const refreshStatuses = vi.fn();
 const removeApiKey = vi.fn();
@@ -245,6 +247,75 @@ describe("ProviderAccountsSettings", () => {
     });
   });
 
+  describe("personal accounts", () => {
+    const personal = {
+      ...account,
+      id: "e".repeat(32),
+      displayName: "My ChatGPT",
+      visibility: "personal" as const,
+      ownerUserId: "user-1",
+      isMine: true,
+    };
+
+    it("lets a member connect a personal subscription and manage only their own", async () => {
+      allowedPermissions = new Set(["provider_accounts.read", "provider_accounts.manage_own"]);
+      accountsResult = [{ ...account, visibility: "shared" }, personal];
+
+      render(<ProviderAccountsSettings />);
+
+      expect(screen.getByText("Shared")).toBeInTheDocument();
+      expect(screen.getByText("Personal")).toBeInTheDocument();
+      expect(
+        screen.queryByRole("button", { name: "More actions for Team ChatGPT" })
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryByRole("group", { name: "Visibility for new subscriptions" })
+      ).not.toBeInTheDocument();
+
+      fireEvent.pointerDown(screen.getByRole("button", { name: "More actions for My ChatGPT" }), {
+        button: 0,
+        ctrlKey: false,
+      });
+      expect(await screen.findByRole("menuitem", { name: "Archive" })).toBeInTheDocument();
+      expect(screen.queryByRole("menuitem", { name: "Make default" })).not.toBeInTheDocument();
+      expect(
+        screen.queryByRole("menuitem", { name: "Share with workspace" })
+      ).not.toBeInTheDocument();
+      fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+
+      fireEvent.click(screen.getByRole("button", { name: "Connect ChatGPT subscription" }));
+      expect(await screen.findByText("ABCD-EFGH")).toBeInTheDocument();
+      expect(startAuthorization).toHaveBeenCalledWith("openai", {
+        operation: "create",
+        displayName: "ChatGPT account",
+        visibility: "personal",
+      });
+    });
+
+    it("lets an admin connect a personal subscription and switch visibility", async () => {
+      setVisibility.mockResolvedValue(undefined);
+      accountsResult = [{ ...account, visibility: "shared" }];
+
+      render(<ProviderAccountsSettings />);
+
+      fireEvent.click(screen.getByRole("button", { name: "Personal (only me)" }));
+      fireEvent.pointerDown(screen.getByRole("button", { name: "More actions for Team ChatGPT" }), {
+        button: 0,
+        ctrlKey: false,
+      });
+      fireEvent.click(await screen.findByRole("menuitem", { name: "Make personal" }));
+      await waitFor(() => expect(setVisibility).toHaveBeenCalledWith(account.id, "personal"));
+
+      fireEvent.click(screen.getByRole("button", { name: "Connect ChatGPT subscription" }));
+      expect(await screen.findByText("ABCD-EFGH")).toBeInTheDocument();
+      expect(startAuthorization).toHaveBeenCalledWith("openai", {
+        operation: "create",
+        displayName: "ChatGPT account",
+        visibility: "personal",
+      });
+    });
+  });
+
   it("keeps read-only account details visible without management actions", () => {
     allowedPermissions = new Set(["provider_accounts.read"]);
 
@@ -286,6 +357,7 @@ describe("ProviderAccountsSettings", () => {
     expect(startAuthorization).toHaveBeenCalledWith("openai", {
       operation: "create",
       displayName: "ChatGPT account",
+      visibility: "shared",
     });
     expect(screen.queryByLabelText("Refresh token")).not.toBeInTheDocument();
     expect(screen.queryByLabelText("Account ID")).not.toBeInTheDocument();
@@ -410,6 +482,7 @@ describe("ProviderAccountsSettings", () => {
     expect(startAuthorization).toHaveBeenCalledWith("xai", {
       operation: "create",
       displayName: "SuperGrok account",
+      visibility: "shared",
     });
     expect(screen.queryByLabelText("Refresh token")).not.toBeInTheDocument();
     expect(screen.getByText("2K5A-5W2T")).toBeInTheDocument();
@@ -461,6 +534,7 @@ describe("ProviderAccountsSettings", () => {
     expect(startAuthorizationCode).toHaveBeenCalledWith("anthropic", {
       operation: "create",
       displayName: "Claude account",
+      visibility: "shared",
     });
     expect(startAuthorization).not.toHaveBeenCalled();
     const link = await screen.findByRole("link", { name: "Open Anthropic" });
@@ -484,6 +558,7 @@ describe("ProviderAccountsSettings", () => {
         provider: "anthropic",
         displayName: "Claude account",
         setupToken: "sk-ant-oat01-token",
+        visibility: "shared",
       })
     );
     await waitFor(() => expect(refresh).toHaveBeenCalled());

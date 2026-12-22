@@ -22,6 +22,7 @@ import {
   VALID_MODELS,
 } from "@open-inspect/shared/models";
 import { generateId } from "../auth/crypto";
+import { firstUnusablePersonalBinding } from "../model-provider-accounts/personal-account-access";
 import { getEffectiveEnabledModels } from "../db/model-preferences";
 import { SessionIndexStore } from "../db/session-index";
 import { SessionMemorySelectionStore } from "../db/session-memory-selections";
@@ -266,6 +267,19 @@ export async function handleSpawnChild(
       request_id: ctx.request_id,
     });
     return error("Parent provider auth unavailable", 503);
+  }
+  // A child owned by someone other than a personal account's owner (a collaborator's prompt)
+  // cannot inherit that account: it would run another user's personal subscription.
+  const unusableBinding = await firstUnusablePersonalBinding(
+    ctx.db,
+    providerAuth,
+    childOwnerUserId
+  );
+  if (unusableBinding) {
+    return error(
+      `The parent session uses a personal ${unusableBinding.provider} account that this user cannot use`,
+      409
+    );
   }
   // The child inherits the parent's auth modes but may run a different model,
   // so the auth half of the harness rule is checked against the child's model.

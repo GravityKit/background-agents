@@ -228,6 +228,16 @@ export async function renameProviderAccount(id: string, displayName: string) {
   ).account;
 }
 
+/** Owner/Admin only: share an account with the workspace, or make it personal to the caller. */
+export async function setProviderAccountVisibility(id: string, visibility: "shared" | "personal") {
+  return (
+    await requestProviderResource(`${ACCOUNTS_KEY}/${id}`, modelProviderAccountResponseSchema, {
+      method: "PATCH",
+      body: { visibility },
+    })
+  ).account;
+}
+
 export async function reconnectProviderAccount(
   id: string,
   input: ReconnectModelProviderAccountRequest

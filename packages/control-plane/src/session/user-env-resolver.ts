@@ -32,6 +32,7 @@ import { listConfiguredApiKeyProviders, readProviderApiKey } from "../db/provide
 import { getModelProvider, type ModelProviderId } from "@open-inspect/shared/model-providers";
 import type { Env } from "../types";
 import { ModelProviderAccountStore } from "../db/model-provider-accounts";
+import { isProviderAccountUsableBy } from "../model-provider-accounts/account-visibility";
 import { ProviderCredentialStore } from "../db/provider-account-credentials";
 import { modelProviderAccountAdapterRegistry } from "../auth/model-provider-account-default-adapters";
 import { credentialFieldsToEnv } from "../model-providers/credential-env";
@@ -72,6 +73,8 @@ interface UserEnvContext {
   providerAccountIds: Partial<Record<SubscriptionProviderId, string>>;
   /** The API key bound at session creation, per provider in api_key mode. */
   apiKeyIds: Partial<Record<SubscriptionProviderId, string>>;
+  /** The session owner, who alone may run on a personal provider account. */
+  ownerUserId: string | null;
 }
 
 export class UserEnvResolver {
@@ -141,6 +144,16 @@ export class UserEnvResolver {
     const subscription = SUBSCRIPTION_PROVIDER_DISPLAY_METADATA[provider].subscriptionName;
     if (!account || account.archivedAt !== null) {
       return `The connected ${subscription} account for this session was removed. Start a new session with another account or an API key.`;
+    }
+    // Made personal after the session bound it, by someone other than the session owner.
+    if (!isProviderAccountUsableBy(account, context.ownerUserId)) {
+      this.log.error("provider_auth.account_unusable", {
+        event: "provider_auth.account_unusable",
+        provider,
+        provider_account_id: accountId,
+        status: "personal_to_another_user",
+      });
+      return `The connected ${subscription} account for this session is now personal to another user. Start a new session with another account or an API key.`;
     }
     if (account.status !== "active") {
       const state = account.status === "disabled" ? "disabled" : "needs to be reconnected";
@@ -245,7 +258,13 @@ export class UserEnvResolver {
       ),
       providerAccountEnv: await this.loadProviderAccountEnv(providerAuthModes, providerAccountIds),
     });
-    return { sandboxEnv, providerAuthModes, providerAccountIds, apiKeyIds };
+    return {
+      sandboxEnv,
+      providerAuthModes,
+      providerAccountIds,
+      apiKeyIds,
+      ownerUserId: indexedSession.userId ?? null,
+    };
   }
 
   /**

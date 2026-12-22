@@ -393,6 +393,8 @@ export async function handleCreateSession(
         ctx.principal?.kind === "personal-access-token" ||
         (spawnSource !== undefined && spawnSource !== "user"),
       harness,
+      // The session runs for its owner: a personal account is usable only by that owner.
+      actorUserId: resolvedUserId ?? null,
     });
   } catch (e) {
     if (e instanceof ProviderAccountSelectionPolicyError) return error(e.message, e.status);

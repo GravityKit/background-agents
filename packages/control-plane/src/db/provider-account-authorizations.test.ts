@@ -99,6 +99,7 @@ describe("ProviderAccountAuthorizationStore", () => {
       authorizationKind: "device",
       operation: "create",
       displayName: "Primary OpenAI",
+      accountVisibility: "shared",
       encryptedProviderData: "encrypted",
       providerStateVersion: 1,
       intervalMs: 5_000,

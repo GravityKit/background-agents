@@ -124,7 +124,7 @@ export async function cancelAuthorization(
 }
 
 export type ReserveAuthorizationInput =
-  | { operation: "create"; displayName: string }
+  | { operation: "create"; displayName: string; visibility?: "shared" | "personal" }
   | { operation: "reconnect"; providerAccountId: string };
 
 export interface ReservedAuthorization {
@@ -184,6 +184,7 @@ export async function reserveAuthorization(
     targetAccountStatus,
     targetAccountLifecycleVersion,
     displayName: input.operation === "create" ? input.displayName : null,
+    accountVisibility: input.operation === "create" ? (input.visibility ?? "shared") : null,
     expiresAt,
     now,
   });

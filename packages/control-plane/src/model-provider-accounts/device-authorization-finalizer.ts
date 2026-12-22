@@ -4,6 +4,7 @@ import type {
 } from "../auth/model-provider-account-adapters";
 import type { ProcessingProviderAuthorization } from "../db/provider-account-authorizations";
 import type {
+  ModelProviderAccount,
   ModelProviderAccountStore,
   ModelProviderAccountLifecycleSnapshot,
 } from "../db/model-provider-accounts";
@@ -13,6 +14,25 @@ export type ProviderDeviceAuthorizationFinalizerAccountStore = Pick<
   ModelProviderAccountStore,
   "getLifecycleSnapshot" | "findLifecycleSnapshotByExternalIdentity"
 >;
+
+/**
+ * A create that lands on an identity already connected reconnects that account, so it must be
+ * one the creator could manage: their own personal account, or a shared account when the create
+ * asked for a shared one (which only shared-account managers can start). Anything else, such as
+ * another user's personal account, is refused rather than taken over.
+ */
+function assertCreateMayAdopt(
+  transaction: ProcessingProviderAuthorization & { operation: "create" },
+  account: ModelProviderAccount
+): void {
+  const mayAdopt =
+    (account.visibility ?? "shared") === "personal"
+      ? account.ownerUserId === transaction.userId
+      : (transaction.accountVisibility ?? "shared") === "shared";
+  if (!mayAdopt) {
+    throw new Error("Provider account identity is already connected to another account");
+  }
+}
 
 export class ProviderDeviceAuthorizationFinalizer {
   constructor(
@@ -84,6 +104,7 @@ export class ProviderDeviceAuthorizationFinalizer {
       identity
     );
     if (existing) {
+      assertCreateMayAdopt(transaction, existing.account);
       if (existing.account.status === "disabled") {
         throw new Error("Provider account is unavailable for reconnection");
       }
@@ -100,6 +121,7 @@ export class ProviderDeviceAuthorizationFinalizer {
       identity
     );
     if (!winner) throw new Error("Provider identity conflict winner could not be read");
+    assertCreateMayAdopt(transaction, winner.account);
     if (winner.account.status === "disabled") {
       throw new Error("Provider account is unavailable for reconnection");
     }

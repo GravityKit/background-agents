@@ -20,6 +20,7 @@ import { modelProviderAccountAdapterRegistry } from "../auth/model-provider-acco
 import { ModelProviderAccountStore } from "../db/model-provider-accounts";
 import { ProviderCredentialStore } from "../db/provider-account-credentials";
 import { SessionIndexStore } from "../db/session-index";
+import { sessionMayUseAccount } from "../model-provider-accounts/personal-account-access";
 import { createLogger } from "../logger";
 import { admit, dispatch } from "../routing/admit";
 import type { ControlPlaneHonoEnv } from "../routing/hono-env";
@@ -99,6 +100,17 @@ async function handleRuntimeCredential(
   const accounts = new ModelProviderAccountStore(ctx.db);
   const account = await accounts.getById(binding.providerAccountId);
   if (!account || account.provider !== provider) {
+    return error("Provider account not found", 404);
+  }
+  // A personal account serves only sessions its owner owns, even if a binding names it (it was
+  // made personal after the session bound it, or the binding was copied from another session).
+  if (!(await sessionMayUseAccount(ctx.db, sessionId, account))) {
+    logger.warn("provider_credential.personal_account_refused", {
+      event: "provider_credential.personal_account_refused",
+      provider,
+      provider_account_id: account.id,
+      session_id: sessionId,
+    });
     return error("Provider account not found", 404);
   }
   if (account.archivedAt !== null) return error("Provider account is archived", 410);

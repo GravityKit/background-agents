@@ -36,6 +36,8 @@ export interface ProviderConfigureDialogProps {
   provider: KeylessSubscriptionProviderId;
   /** The keyless account to edit; null connects a new one. */
   account: ModelProviderAccount | null;
+  /** A new account's visibility; omitted uses the server's default. */
+  visibility?: "shared" | "personal";
   onClose: () => void;
   onSaved: (result: { operation: "create" | "reconnect" }) => void;
 }
@@ -58,6 +60,7 @@ function storedFromConfig(account: ModelProviderAccount | null) {
 export function ProviderConfigureDialog({
   provider,
   account,
+  visibility,
   onClose,
   onSaved,
 }: ProviderConfigureDialogProps) {
@@ -97,7 +100,12 @@ export function ProviderConfigureDialog({
       if (account) {
         await reconnectProviderAccount(account.id, { provider, fields: payload });
       } else {
-        await connectProviderAccount({ provider, displayName: name, fields: payload });
+        await connectProviderAccount({
+          provider,
+          displayName: name,
+          fields: payload,
+          ...(visibility ? { visibility } : {}),
+        });
       }
       toast.success(accountSavedMessage(provider, account ? "reconnect" : "create"));
       onSaved({ operation: account ? "reconnect" : "create" });

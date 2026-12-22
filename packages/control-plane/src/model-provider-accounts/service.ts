@@ -1,5 +1,6 @@
 import type {
   ConnectModelProviderAccountRequest,
+  ProviderAccountVisibility,
   ReconnectModelProviderAccountRequest,
 } from "@open-inspect/shared/types/provider-accounts";
 import type {
@@ -34,7 +35,13 @@ type ErasedProviderAccountAdapter = ModelProviderAccountAdapter<unknown, unknown
 
 export type ModelProviderAccountServiceAccountStore = Pick<
   ModelProviderAccountStore,
-  "list" | "getById" | "findByExternalIdentity" | "updateDetails" | "setStatus" | "archive"
+  | "list"
+  | "getById"
+  | "findByExternalIdentity"
+  | "updateDetails"
+  | "setStatus"
+  | "archive"
+  | "setVisibility"
 >;
 
 export type ModelProviderAccountServiceCredentialStore = Pick<
@@ -67,6 +74,28 @@ function mapDefaultAccountConstraint(cause: unknown, message: string): never {
   throw new ProviderAccountServiceError(message, 409, { cause });
 }
 
+/**
+ * A create that names an identity already connected reconnects that account, so the creator must
+ * be able to manage it: their own personal account, or a shared account when creating a shared
+ * one. Another user's personal account is never taken over.
+ */
+function assertCreateMayAdopt(
+  existing: ModelProviderAccount,
+  visibility: ProviderAccountVisibility,
+  actorId: string
+): void {
+  const mayAdopt =
+    (existing.visibility ?? "shared") === "personal"
+      ? existing.ownerUserId === actorId
+      : visibility === "shared";
+  if (!mayAdopt) {
+    throw new ProviderAccountServiceError(
+      "This provider account is already connected in another account",
+      409
+    );
+  }
+}
+
 export class ModelProviderAccountService {
   private readonly exchange: ClaimedProviderCredentialExchange;
 
@@ -83,8 +112,48 @@ export class ModelProviderAccountService {
     );
   }
 
-  list(provider?: ModelProviderId, includeArchived = false): Promise<ModelProviderAccount[]> {
-    return this.accounts.list(provider, includeArchived);
+  /** Shared accounts plus `viewerUserId`'s own personal ones; null lists shared only. */
+  list(
+    provider?: ModelProviderId,
+    includeArchived = false,
+    viewerUserId: string | null = null
+  ): Promise<ModelProviderAccount[]> {
+    return this.accounts.list(provider, includeArchived, viewerUserId);
+  }
+
+  /**
+   * Make an account shared, or personal to `ownerUserId`. A provider default must stay shared, so
+   * making it personal is refused until another default is chosen.
+   */
+  async setVisibility(
+    id: string,
+    visibility: ProviderAccountVisibility,
+    ownerUserId: string | null,
+    actorId: string
+  ): Promise<ModelProviderAccount> {
+    const account = await this.get(id);
+    if (
+      (account.visibility ?? "shared") === visibility &&
+      (visibility === "shared" || account.ownerUserId === ownerUserId)
+    ) {
+      return account;
+    }
+    const changed = await this.accounts.setVisibility(id, {
+      visibility,
+      ownerUserId,
+      actorId,
+      now: this.dependencies.now(),
+    });
+    if (!changed) {
+      if (account.archivedAt !== null) {
+        throw new ProviderAccountServiceError("Provider account not found", 404);
+      }
+      throw new ProviderAccountServiceError(
+        "A provider default must stay shared; choose another default first",
+        409
+      );
+    }
+    return this.get(id);
   }
 
   async get(id: string): Promise<ModelProviderAccount> {
@@ -100,6 +169,7 @@ export class ModelProviderAccountService {
     account: ModelProviderAccount;
     reconnectedExisting: boolean;
   }> {
+    const visibility: ProviderAccountVisibility = input.visibility ?? "shared";
     const adapter = this.requireAdapter(input.provider);
     const connected = await this.connect(adapter, input);
     const now = this.dependencies.now();
@@ -113,6 +183,7 @@ export class ModelProviderAccountService {
       }
     }
     if (existing) {
+      assertCreateMayAdopt(existing, visibility, actorId);
       return {
         account: await this.persistConnectedCredential(existing, connected, adapter, actorId, now),
         reconnectedExisting: true,
@@ -128,6 +199,8 @@ export class ModelProviderAccountService {
         metadata: connected.metadata,
         actorId,
         now,
+        visibility,
+        ownerUserId: visibility === "personal" ? actorId : null,
         credential: {
           credentialSchemaVersion: adapter.credentialSchemaVersion,
           payload: connected.credential,
@@ -149,6 +222,7 @@ export class ModelProviderAccountService {
         }
       }
       if (winner) {
+        assertCreateMayAdopt(winner, visibility, actorId);
         return {
           account: await this.persistConnectedCredential(winner, connected, adapter, actorId, now),
           reconnectedExisting: true,

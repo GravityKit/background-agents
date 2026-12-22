@@ -36,6 +36,7 @@ const providerAuthorizationRowSchema = z.object({
   target_account_status: z.string().nullable(),
   target_account_lifecycle_version: z.number().nullable(),
   display_name: z.string().nullable(),
+  account_visibility: z.string().nullable().optional(),
   encrypted_provider_data: z.string().nullable(),
   provider_state_version: z.number().nullable(),
   interval_ms: z.number(),
@@ -69,6 +70,8 @@ type ProviderAuthorizationTarget =
   | {
       operation: "create";
       displayName: string;
+      /** Visibility of the account this authorization creates; personal ones belong to userId. */
+      accountVisibility: "shared" | "personal";
     }
   | {
       operation: "reconnect";
@@ -183,7 +186,11 @@ function decodeAuthorization(row: ProviderAuthorizationRow): ProviderAuthorizati
     requireNull(row.provider_account_id, "create provider account ID");
     requireNull(row.target_account_status, "create target status");
     requireNull(row.target_account_lifecycle_version, "create target lifecycle version");
-    target = { operation: "create", displayName: requiredString(row.display_name, "display name") };
+    target = {
+      operation: "create",
+      displayName: requiredString(row.display_name, "display name"),
+      accountVisibility: row.account_visibility === "personal" ? "personal" : "shared",
+    };
   } else if (row.operation === "reconnect") {
     requireNull(row.display_name, "reconnect display name");
     target = {
@@ -305,6 +312,8 @@ export class ProviderAccountAuthorizationStore {
     targetAccountStatus: ModelProviderAccountStatus | null;
     targetAccountLifecycleVersion: number | null;
     displayName: string | null;
+    /** Create only: the new account's visibility. Defaults to shared. */
+    accountVisibility?: "shared" | "personal" | null;
     expiresAt: number;
     now: number;
   }): Promise<boolean> {
@@ -320,8 +329,8 @@ export class ProviderAccountAuthorizationStore {
         `INSERT INTO model_provider_account_authorizations
            (id, user_id, provider, authorization_kind, operation, provider_account_id,
             target_account_status, target_account_lifecycle_version, display_name, next_poll_at,
-            expires_at, state, created_at, updated_at)
-         SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'initiating', ?, ?
+            expires_at, state, created_at, updated_at, account_visibility)
+         SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'initiating', ?, ?, ?
          WHERE (
            SELECT COUNT(*) FROM model_provider_account_authorizations
            WHERE user_id = ? AND state IN (${LIVE_STATES_SQL}) AND NOT (${sameTarget})
@@ -341,6 +350,7 @@ export class ProviderAccountAuthorizationStore {
         input.expiresAt,
         input.now,
         input.now,
+        input.operation === "create" ? (input.accountVisibility ?? "shared") : null,
         input.userId,
         ...targetBindings
       );

@@ -5,8 +5,15 @@ import {
   type ProviderAccountMetadata,
   type ModelProviderAccount as SharedModelProviderAccount,
   type ModelProviderAccountStatus,
+  type ProviderAccountVisibility,
 } from "@open-inspect/shared/types/provider-accounts";
 import type { SqlDatabase, SqlStatement } from "./sql-database";
+import { providerAccountOwnership } from "../model-provider-accounts/account-visibility";
+
+export {
+  isProviderAccountUsableBy,
+  providerAccountOwnership,
+} from "../model-provider-accounts/account-visibility";
 import {
   assertModelProviderId,
   type ModelProviderId,
@@ -30,6 +37,9 @@ interface AccountRow {
   archived_at: number | null;
   lifecycle_version: number;
   metadata?: string | null;
+  /** Absent only on rows read from a database without migration 0115. */
+  owner_user_id?: string | null;
+  visibility?: string | null;
   /** Present only on queries that join `users`. */
   created_by_name?: string | null;
 }
@@ -77,6 +87,9 @@ export interface CreateModelProviderAccount {
   lastVerifiedAt?: number | null;
   metadata?: ProviderAccountMetadata | null;
   now?: number;
+  /** Defaults to shared. A personal account requires `ownerUserId`. */
+  visibility?: ProviderAccountVisibility;
+  ownerUserId?: string | null;
 }
 
 export interface ModelProviderAccountLifecycleSnapshot {
@@ -100,6 +113,8 @@ function toAccount(row: AccountRow): ModelProviderAccount {
     createdAt: row.created_at,
     updatedAt: row.updated_at,
     archivedAt: row.archived_at,
+    visibility: row.visibility === "personal" ? "personal" : "shared",
+    ownerUserId: row.owner_user_id ?? null,
     ...(row.created_by_name ? { createdByName: row.created_by_name } : {}),
     ...(metadata ? { metadata } : {}),
   };
@@ -119,13 +134,14 @@ export class ModelProviderAccountStore {
   bindCreate(input: CreateModelProviderAccount): SqlStatement {
     assertModelProviderId(input.provider);
     const now = input.now ?? Date.now();
+    const ownership = providerAccountOwnership(input.visibility, input.ownerUserId);
     return this.db
       .prepare(
         `INSERT INTO model_provider_accounts (
            id, provider, display_name, external_account_id,
            status, created_by, updated_by, last_verified_at,
-           created_at, updated_at, metadata
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+           created_at, updated_at, metadata, visibility, owner_user_id
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .bind(
         input.id,
@@ -138,7 +154,9 @@ export class ModelProviderAccountStore {
         input.lastVerifiedAt ?? null,
         now,
         now,
-        serializeProviderAccountMetadata(input.metadata)
+        serializeProviderAccountMetadata(input.metadata),
+        ownership.visibility,
+        ownership.ownerUserId
       );
   }
 
@@ -291,13 +309,23 @@ export class ModelProviderAccountStore {
       );
   }
 
-  async list(provider?: ModelProviderId, includeArchived = false): Promise<ModelProviderAccount[]> {
+  /**
+   * Accounts visible to `viewerUserId`: every shared account plus the viewer's own personal ones.
+   * Other users' personal accounts are never listed, whatever the viewer's role. Pass `null` for
+   * internal callers that need shared accounts only.
+   */
+  async list(
+    provider?: ModelProviderId,
+    includeArchived = false,
+    viewerUserId: string | null = null
+  ): Promise<ModelProviderAccount[]> {
     if (provider) assertModelProviderId(provider);
     // Qualified with `accounts.` because `users` shares column names such as email.
     const qualified = [
       provider ? "accounts.provider = ?" : null,
       includeArchived ? null : "accounts.archived_at IS NULL",
       "accounts.auth_kind = 'subscription'",
+      "(accounts.visibility = 'shared' OR (accounts.owner_user_id IS NOT NULL AND accounts.owner_user_id = ?))",
     ]
       .filter(Boolean)
       .join(" AND ");
@@ -309,8 +337,46 @@ export class ModelProviderAccountStore {
        WHERE ${qualified}
        ORDER BY accounts.provider, accounts.display_name, accounts.id`
     );
-    const result = await (provider ? statement.bind(provider) : statement).all<AccountRow>();
+    const bindings: unknown[] = provider ? [provider, viewerUserId] : [viewerUserId];
+    const result = await statement.bind(...bindings).all<AccountRow>();
     return result.results.map(toAccount);
+  }
+
+  /**
+   * Switch an account between shared and personal-to-`ownerUserId`. A provider's default account
+   * must stay shared, so making the default personal changes nothing and returns false.
+   */
+  async setVisibility(
+    id: string,
+    input: {
+      visibility: ProviderAccountVisibility;
+      ownerUserId: string | null;
+      actorId: string | null;
+      now?: number;
+    }
+  ): Promise<boolean> {
+    const ownership = providerAccountOwnership(input.visibility, input.ownerUserId);
+    const now = input.now ?? Date.now();
+    const result = await this.db
+      .prepare(
+        `UPDATE model_provider_accounts
+         SET visibility = ?, owner_user_id = ?, updated_by = ?, updated_at = ?
+         WHERE id = ? AND archived_at IS NULL AND auth_kind = 'subscription'
+           AND (? = 'shared' OR NOT EXISTS (
+             SELECT 1 FROM model_provider_account_defaults
+             WHERE provider_account_id = model_provider_accounts.id
+           ))`
+      )
+      .bind(
+        ownership.visibility,
+        ownership.ownerUserId,
+        input.actorId,
+        now,
+        id,
+        ownership.visibility
+      )
+      .run();
+    return result.meta.changes > 0;
   }
 
   async updateDetails(

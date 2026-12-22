@@ -11,7 +11,12 @@ import { SubscriptionProviderIcon } from "@/components/subscription-provider-ico
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 
 export type ProviderAuthorizationCodeTarget =
-  | { provider: "anthropic"; operation: "create" }
+  | {
+      provider: "anthropic";
+      operation: "create";
+      /** Omitted: the server's default (shared for admins, personal for everyone else). */
+      visibility?: "shared" | "personal";
+    }
   | {
       provider: "anthropic";
       operation: "reconnect";
@@ -145,7 +150,11 @@ function AuthorizationCodeForm({
     useProviderAuthorizationCode(
       target.provider,
       target.operation === "create"
-        ? { operation: "create", displayName: defaultDisplayName }
+        ? {
+            operation: "create",
+            displayName: defaultDisplayName,
+            ...(target.visibility ? { visibility: target.visibility } : {}),
+          }
         : { operation: "reconnect", providerAccountId: target.providerAccountId },
       onConnected
     );

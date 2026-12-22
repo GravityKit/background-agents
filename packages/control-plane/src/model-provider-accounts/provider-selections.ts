@@ -33,10 +33,14 @@ export class ProviderSelectionError extends Error {
  * usable now. A removed, archived or disabled account or key is rejected (the policy throws
  * `ProviderAccountSelectionPolicyError`), never swapped for the provider default. Shared by
  * automations and integration settings so both accept exactly the same selections.
+ *
+ * `actorUserId` is who the pins run for (an automation's owner). A personal account is accepted
+ * only for its owner; integration settings pass null, so they accept shared accounts only.
  */
 export async function parseAndValidateProviderSelections(
   db: SqlDatabase,
-  value: unknown
+  value: unknown,
+  actorUserId: string | null = null
 ): Promise<ModelProviderSelections> {
   const parsed = modelProviderSelectionsSchema.safeParse(value);
   if (!parsed.success) {
@@ -48,7 +52,7 @@ export async function parseAndValidateProviderSelections(
   const policy = selectionPolicy(db);
   for (const provider of SUBSCRIPTION_PROVIDER_IDS) {
     const selection = parsed.data[provider];
-    if (selection) await validateSelection(policy, provider, selection);
+    if (selection) await validateSelection(policy, provider, selection, actorUserId);
   }
   return parsed.data;
 }
@@ -64,7 +68,8 @@ function selectionPolicy(db: SqlDatabase): ProviderAccountSelectionPolicy {
 async function validateSelection(
   policy: ProviderAccountSelectionPolicy,
   provider: SubscriptionProviderId,
-  selection: ProviderAuthSelection
+  selection: ProviderAuthSelection,
+  actorUserId: string | null
 ): Promise<void> {
   if (selection.mode === "api_key") {
     if (selection.accountId) {
@@ -74,7 +79,7 @@ async function validateSelection(
     }
     return;
   }
-  await policy.validateSelection(provider, selection.accountId);
+  await policy.validateSelection(provider, selection.accountId, actorUserId);
 }
 
 /**
@@ -84,6 +89,7 @@ async function validateSelection(
  * connection. A pin for any other provider that is no longer usable is dropped and reported in
  * `dropped`: that provider resolves to its default if the session later switches to one of its
  * models, and a stale pin for a provider the session does not run never blocks it.
+ * Integration pins are workspace settings, so a personal account is never usable through one.
  */
 export async function selectSessionProviderSelections(
   db: SqlDatabase,
@@ -97,7 +103,7 @@ export async function selectSessionProviderSelections(
     const selection = selections[provider];
     if (!selection) continue;
     try {
-      await validateSelection(policy, provider, selection);
+      await validateSelection(policy, provider, selection, null);
     } catch (e) {
       if (provider === modelProvider || !(e instanceof ProviderAccountSelectionPolicyError))
         throw e;

@@ -82,3 +82,61 @@ describe("ProviderAccountSelectionPolicy.validateKeylessApiKeyUse", () => {
     expect(refusal).toMatchObject({ status: 409 });
   });
 });
+
+describe("ProviderAccountSelectionPolicy personal accounts", () => {
+  const ACCOUNT_ID = "6".repeat(32);
+  function personalPolicy(visibility: "shared" | "personal", ownerUserId: string | null) {
+    const account = {
+      id: ACCOUNT_ID,
+      provider: "anthropic" as const,
+      displayName: "Claude",
+      externalAccountId: null,
+      status: "active" as const,
+      createdBy: null,
+      updatedBy: null,
+      lastVerifiedAt: null,
+      lastUsedAt: null,
+      createdAt: 1,
+      updatedAt: 1,
+      archivedAt: null,
+      visibility,
+      ownerUserId,
+    };
+    return new ProviderAccountSelectionPolicy(
+      { getById: vi.fn(async () => account) },
+      { get: () => ({}) }
+    );
+  }
+
+  it("lets only the owner select a personal account", async () => {
+    const subject = personalPolicy("personal", "owner-1");
+    await expect(
+      subject.validateAccountUse(
+        { provider: "anthropic", actorUserId: "owner-1" },
+        ACCOUNT_ID,
+        "Selected"
+      )
+    ).resolves.toMatchObject({ id: ACCOUNT_ID });
+    for (const actorUserId of ["someone-else", null, undefined]) {
+      await expect(
+        subject.validateAccountUse({ provider: "anthropic", actorUserId }, ACCOUNT_ID, "Selected")
+      ).rejects.toMatchObject({ status: 404 });
+    }
+    await expect(subject.validateSelection("anthropic", ACCOUNT_ID)).rejects.toMatchObject({
+      status: 404,
+    });
+  });
+
+  it("never uses a personal account as a default, even for its owner", async () => {
+    await expect(
+      personalPolicy("personal", "owner-1").validateAccountUse(
+        { provider: "anthropic", actorUserId: "owner-1" },
+        ACCOUNT_ID,
+        "Default"
+      )
+    ).rejects.toMatchObject({ status: 409 });
+    await expect(
+      personalPolicy("shared", null).validateDefault("anthropic", ACCOUNT_ID)
+    ).resolves.toMatchObject({ id: ACCOUNT_ID });
+  });
+});

@@ -18,6 +18,7 @@ import {
   modelProviderAccountDefaultRequestSchema,
   modelProviderDefaultApiKeyRequestSchema,
   modelProviderAccountStatusSchema,
+  providerAccountVisibilitySchema,
   reconnectModelProviderAccountRequestSchema,
   startProviderAuthorizationCodeRequestSchema,
   startProviderDeviceAuthorizationRequestSchema,
@@ -54,6 +55,7 @@ import {
   ModelProviderAccountStore,
   type ModelProviderAccount,
 } from "../db/model-provider-accounts";
+import { isProviderAccountUsableBy } from "../model-provider-accounts/account-visibility";
 import { D1ModelProviderAccountAtomicWriter } from "../db/model-provider-account-atomic-writer";
 import { ProviderCredentialStore } from "../db/provider-account-credentials";
 import { ProviderAccountAuthorizationStore } from "../db/provider-account-authorizations";
@@ -62,6 +64,7 @@ import {
   ProviderDefaultStore,
 } from "../db/provider-account-defaults";
 import { SessionIndexStore } from "../db/session-index";
+import { sessionMayUseAccount } from "../model-provider-accounts/personal-account-access";
 import { attachPublicConfig } from "../model-provider-accounts/public-config";
 import {
   ModelProviderAccountService,
@@ -86,13 +89,22 @@ import {
   type RequestContext,
   type SandboxRouteContext,
   NO_AUTHORIZATION,
+  permissionRequirement,
   requirePermission,
 } from "./shared";
 import { parseQuery } from "./query";
 
 const PRIVATE_NO_STORE = "private, no-store" as const;
 const NO_STORE = "no-store" as const;
-const renameSchema = z.strictObject({ displayName: modelProviderAccountDisplayNameSchema });
+const updateAccountSchema = z
+  .strictObject({
+    displayName: modelProviderAccountDisplayNameSchema.optional(),
+    /** Owner/Admin only: shared, or personal to the requesting user. */
+    visibility: providerAccountVisibilitySchema.optional(),
+  })
+  .refine((body) => body.displayName !== undefined || body.visibility !== undefined, {
+    message: "Nothing to update",
+  });
 const logger = createLogger("router:model-provider-accounts");
 const providerAuthorizationLogger = createLogger("provider-authorization");
 
@@ -108,13 +120,79 @@ function service(env: Env, ctx: RequestContext): ModelProviderAccountService {
   );
 }
 
-/** Account responses carry the non-secret configuration of keyless accounts. */
-function withConfig(env: Env, ctx: RequestContext, accounts: ModelProviderAccount[]) {
-  return attachPublicConfig(
+/**
+ * Account responses carry the non-secret configuration of keyless accounts, and whether each
+ * account is personal to the requesting user.
+ */
+async function withConfig(env: Env, ctx: RequestContext, accounts: ModelProviderAccount[]) {
+  const configured = await attachPublicConfig(
     accounts,
     new ProviderCredentialStore(ctx.db, env.PROVIDER_ACCOUNTS_ENCRYPTION_KEY),
     modelProviderAccountAdapterRegistry
   );
+  const viewer = principalUserId(ctx);
+  return configured.map((account) => ({
+    ...account,
+    isMine: account.visibility === "personal" && account.ownerUserId === viewer,
+  }));
+}
+
+/**
+ * Who is managing accounts, and how far: shared accounts need `provider_accounts.manage`; a
+ * user's own personal accounts need `provider_accounts.manage_own` (or `manage`).
+ */
+/** The acting user, if the principal is (or acts for) one. */
+function principalUserId(ctx: RequestContext): string | null {
+  const principal = ctx.principal;
+  return principal && "userId" in principal ? principal.userId : null;
+}
+
+interface AccountManager {
+  userId: string;
+  canManageShared: boolean;
+}
+
+function accountManager(ctx: RequestContext): AccountManager | Response {
+  const permissions = ctx.authorization?.permissions ?? [];
+  const canManageShared = permissions.includes("provider_accounts.manage");
+  const canManageOwn = canManageShared || permissions.includes("provider_accounts.manage_own");
+  const userId = principalUserId(ctx);
+  if (!canManageOwn || !userId) return error("Forbidden", 403);
+  return { userId, canManageShared };
+}
+
+/**
+ * The visibility a new account gets. Shared-account managers choose (shared by default); everyone
+ * else may only create personal accounts.
+ */
+function creationVisibility(
+  manager: AccountManager,
+  requested: "shared" | "personal" | undefined
+): "shared" | "personal" | Response {
+  if (manager.canManageShared) return requested ?? "shared";
+  if (requested === "shared") {
+    return error("Only workspace admins can create shared provider accounts", 403);
+  }
+  return "personal";
+}
+
+/**
+ * Load an account the manager may change. Another user's personal account reads as missing to
+ * everyone, admins included; a shared account needs `provider_accounts.manage`.
+ */
+async function manageableAccount(
+  ctx: RequestContext,
+  manager: AccountManager,
+  id: string
+): Promise<ModelProviderAccount | Response> {
+  const account = await new ModelProviderAccountStore(ctx.db).getById(id);
+  if (!account || !isProviderAccountUsableBy(account, manager.userId)) {
+    return error("Provider account not found", 404);
+  }
+  if ((account.visibility ?? "shared") === "shared" && !manager.canManageShared) {
+    return error("Only workspace admins can change shared provider accounts", 403);
+  }
+  return account;
 }
 
 async function withConfigOne(
@@ -239,6 +317,27 @@ async function authorizationOperation(
   }
 }
 
+type StartAuthorizationBody = z.infer<typeof startProviderDeviceAuthorizationRequestSchema>;
+
+/**
+ * Authorize a device or authorization-code start: a create gets the visibility the manager may
+ * give it, and a reconnect needs an account the manager may change.
+ */
+async function authorizationTarget(
+  ctx: RequestContext,
+  body: StartAuthorizationBody
+): Promise<StartAuthorizationBody | Response> {
+  const manager = accountManager(ctx);
+  if (manager instanceof Response) return manager;
+  if (body.operation === "create") {
+    const visibility = creationVisibility(manager, body.visibility);
+    if (visibility instanceof Response) return visibility;
+    return { ...body, visibility };
+  }
+  const account = await manageableAccount(ctx, manager, body.providerAccountId);
+  return account instanceof Response ? account : body;
+}
+
 function authorizationId(id: string): string | Response {
   return PROVIDER_DEVICE_AUTHORIZATION_ID_PATTERN.test(id)
     ? id
@@ -255,6 +354,22 @@ const ACCOUNTS_MANAGE = admit({
   cacheControl: PRIVATE_NO_STORE,
   authorization: requirePermission("provider_accounts.manage"),
 });
+/**
+ * Account management open to anyone who may manage their own accounts. Admission needs only
+ * `provider_accounts.read`; each handler then requires `manage_own` or `manage` through
+ * {@link accountManager} and per-account rules through {@link manageableAccount}. Audited like
+ * the other management routes.
+ */
+const ACCOUNTS_MANAGE_SCOPED = admit({
+  ...SCM_AGNOSTIC_HUMAN_USER_ROUTE,
+  cacheControl: PRIVATE_NO_STORE,
+  authorization: {
+    kind: "active-user",
+    allOf: [permissionRequirement("provider_accounts.read")],
+    auditAllowed: true,
+    service: { kind: "actor" },
+  },
+});
 
 export const modelProviderAccountRoutes = new Hono<ControlPlaneHonoEnv>();
 
@@ -262,7 +377,11 @@ modelProviderAccountRoutes.get("/model-provider-accounts", ACCOUNTS_READ, (c) =>
   dispatch(c, async (request, env, _params, ctx) => {
     const query = parseQuery(request, accountListQuerySchema);
     if (query instanceof Response) return query;
-    const listed = await service(env, ctx).list(query.provider, query.archived);
+    const listed = await service(env, ctx).list(
+      query.provider,
+      query.archived,
+      ctx.principal.userId
+    );
     return json({
       accounts: await withConfig(
         env,
@@ -272,17 +391,21 @@ modelProviderAccountRoutes.get("/model-provider-accounts", ACCOUNTS_READ, (c) =>
     });
   })
 );
-modelProviderAccountRoutes.post("/model-provider-accounts", ACCOUNTS_MANAGE, (c) =>
+modelProviderAccountRoutes.post("/model-provider-accounts", ACCOUNTS_MANAGE_SCOPED, (c) =>
   dispatch(c, async (request, env, _params, ctx) => {
+    const manager = accountManager(ctx);
+    if (manager instanceof Response) return manager;
     const body = await parseBody(
       request,
       connectModelProviderAccountRequestSchema,
       "Invalid provider account"
     );
     if (body instanceof Response) return body;
+    const visibility = creationVisibility(manager, body.visibility);
+    if (visibility instanceof Response) return visibility;
     const accounts = service(env, ctx);
     return accountOperation(ctx, async () => {
-      const result = await accounts.create(body, ctx.principal.userId);
+      const result = await accounts.create({ ...body, visibility }, manager.userId);
       return json(
         { ...result, account: await withConfigOne(env, ctx, result.account) },
         result.reconnectedExisting ? 200 : 201
@@ -292,7 +415,7 @@ modelProviderAccountRoutes.post("/model-provider-accounts", ACCOUNTS_MANAGE, (c)
 );
 modelProviderAccountRoutes.post(
   "/model-provider-accounts/:provider/device-authorizations",
-  ACCOUNTS_MANAGE,
+  ACCOUNTS_MANAGE_SCOPED,
   (c) =>
     dispatch(c, async (request, env, params, ctx) => {
       const parsedProvider = provider(params.provider);
@@ -303,9 +426,11 @@ modelProviderAccountRoutes.post(
         "Invalid device authorization request"
       );
       if (body instanceof Response) return body;
+      const target = await authorizationTarget(ctx, body);
+      if (target instanceof Response) return target;
       return authorizationOperation(ctx, async () =>
         json(
-          await authorizationService(env, ctx).start(ctx.principal.userId, parsedProvider, body),
+          await authorizationService(env, ctx).start(ctx.principal.userId, parsedProvider, target),
           201
         )
       );
@@ -313,7 +438,7 @@ modelProviderAccountRoutes.post(
 );
 modelProviderAccountRoutes.post(
   "/model-provider-accounts/:provider/device-authorizations/:id/poll",
-  ACCOUNTS_MANAGE,
+  ACCOUNTS_MANAGE_SCOPED,
   (c) =>
     dispatch(c, async (_request, env, params, ctx) => {
       const parsedProvider = provider(params.provider);
@@ -327,7 +452,7 @@ modelProviderAccountRoutes.post(
 );
 modelProviderAccountRoutes.delete(
   "/model-provider-accounts/:provider/device-authorizations/:id",
-  ACCOUNTS_MANAGE,
+  ACCOUNTS_MANAGE_SCOPED,
   (c) =>
     dispatch(c, async (_request, env, params, ctx) => {
       const parsedProvider = provider(params.provider);
@@ -342,7 +467,7 @@ modelProviderAccountRoutes.delete(
 );
 modelProviderAccountRoutes.post(
   "/model-provider-accounts/:provider/authorization-codes",
-  ACCOUNTS_MANAGE,
+  ACCOUNTS_MANAGE_SCOPED,
   (c) =>
     dispatch(c, async (request, env, params, ctx) => {
       const parsedProvider = provider(params.provider);
@@ -353,12 +478,14 @@ modelProviderAccountRoutes.post(
         "Invalid authorization request"
       );
       if (body instanceof Response) return body;
+      const target = await authorizationTarget(ctx, body);
+      if (target instanceof Response) return target;
       return authorizationOperation(ctx, async () =>
         json(
           await authorizationCodeService(env, ctx).start(
             ctx.principal.userId,
             parsedProvider,
-            body
+            target
           ),
           201
         )
@@ -367,7 +494,7 @@ modelProviderAccountRoutes.post(
 );
 modelProviderAccountRoutes.get(
   "/model-provider-accounts/:provider/authorization-codes/:id",
-  ACCOUNTS_MANAGE,
+  ACCOUNTS_MANAGE_SCOPED,
   (c) =>
     dispatch(c, async (_request, env, params, ctx) => {
       const parsedProvider = provider(params.provider);
@@ -383,7 +510,7 @@ modelProviderAccountRoutes.get(
 );
 modelProviderAccountRoutes.post(
   "/model-provider-accounts/:provider/authorization-codes/:id/complete",
-  ACCOUNTS_MANAGE,
+  ACCOUNTS_MANAGE_SCOPED,
   (c) =>
     dispatch(c, async (request, env, params, ctx) => {
       const parsedProvider = provider(params.provider);
@@ -410,7 +537,7 @@ modelProviderAccountRoutes.post(
 );
 modelProviderAccountRoutes.delete(
   "/model-provider-accounts/:provider/authorization-codes/:id",
-  ACCOUNTS_MANAGE,
+  ACCOUNTS_MANAGE_SCOPED,
   (c) =>
     dispatch(c, async (_request, env, params, ctx) => {
       const parsedProvider = provider(params.provider);
@@ -428,75 +555,113 @@ modelProviderAccountRoutes.get("/model-provider-accounts/:id", ACCOUNTS_READ, (c
     const id = accountId(params.id);
     if (id instanceof Response) return id;
     const accounts = service(env, ctx);
-    return accountOperation(ctx, async () =>
-      json({ account: await withConfigOne(env, ctx, await accounts.get(id)) })
-    );
+    return accountOperation(ctx, async () => {
+      const account = await accounts.get(id);
+      // Another user's personal account is hidden from everyone, admins included.
+      if (!isProviderAccountUsableBy(account, ctx.principal.userId)) {
+        return error("Provider account not found", 404);
+      }
+      return json({ account: await withConfigOne(env, ctx, account) });
+    });
   })
 );
-modelProviderAccountRoutes.patch("/model-provider-accounts/:id", ACCOUNTS_MANAGE, (c) =>
+modelProviderAccountRoutes.patch("/model-provider-accounts/:id", ACCOUNTS_MANAGE_SCOPED, (c) =>
   dispatch(c, async (request, env, params, ctx) => {
+    const manager = accountManager(ctx);
+    if (manager instanceof Response) return manager;
     const id = accountId(params.id);
     if (id instanceof Response) return id;
-    const body = await parseBody(request, renameSchema, "Invalid provider account name");
+    const body = await parseBody(request, updateAccountSchema, "Invalid provider account update");
     if (body instanceof Response) return body;
+    const existing = await manageableAccount(ctx, manager, id);
+    if (existing instanceof Response) return existing;
+    // Switching visibility moves an account in or out of everyone's reach: admins only, and a
+    // personal account always belongs to the admin who makes it personal.
+    if (body.visibility !== undefined && !manager.canManageShared) {
+      return error("Only workspace admins can change provider account visibility", 403);
+    }
     const accounts = service(env, ctx);
-    return accountOperation(ctx, async () =>
-      json({
-        account: await withConfigOne(
-          env,
-          ctx,
-          await accounts.rename(id, body.displayName, ctx.principal.userId)
-        ),
-      })
-    );
+    return accountOperation(ctx, async () => {
+      let account = existing;
+      if (body.displayName !== undefined) {
+        account = await accounts.rename(id, body.displayName, manager.userId);
+      }
+      if (body.visibility !== undefined) {
+        account = await accounts.setVisibility(
+          id,
+          body.visibility,
+          body.visibility === "personal" ? manager.userId : null,
+          manager.userId
+        );
+      }
+      return json({ account: await withConfigOne(env, ctx, account) });
+    });
   })
 );
 for (const action of ["verify", "disable", "enable"] as const) {
-  modelProviderAccountRoutes.post(`/model-provider-accounts/:id/${action}`, ACCOUNTS_MANAGE, (c) =>
-    dispatch(c, async (_request, env, params, ctx) => {
-      const id = accountId(params.id);
-      if (id instanceof Response) return id;
-      const accounts = service(env, ctx);
-      return accountOperation(ctx, async () => {
-        const account =
-          action === "verify"
-            ? await accounts.verify(id, ctx.principal.userId)
-            : await accounts.setStatus(
-                id,
-                action === "enable" ? "active" : "disabled",
-                ctx.principal.userId
-              );
-        return json({ account: await withConfigOne(env, ctx, account) });
-      });
-    })
+  modelProviderAccountRoutes.post(
+    `/model-provider-accounts/:id/${action}`,
+    ACCOUNTS_MANAGE_SCOPED,
+    (c) =>
+      dispatch(c, async (_request, env, params, ctx) => {
+        const manager = accountManager(ctx);
+        if (manager instanceof Response) return manager;
+        const id = accountId(params.id);
+        if (id instanceof Response) return id;
+        const target = await manageableAccount(ctx, manager, id);
+        if (target instanceof Response) return target;
+        const accounts = service(env, ctx);
+        return accountOperation(ctx, async () => {
+          const account =
+            action === "verify"
+              ? await accounts.verify(id, ctx.principal.userId)
+              : await accounts.setStatus(
+                  id,
+                  action === "enable" ? "active" : "disabled",
+                  ctx.principal.userId
+                );
+          return json({ account: await withConfigOne(env, ctx, account) });
+        });
+      })
   );
 }
-modelProviderAccountRoutes.post("/model-provider-accounts/:id/reconnect", ACCOUNTS_MANAGE, (c) =>
-  dispatch(c, async (request, env, params, ctx) => {
-    const id = accountId(params.id);
-    if (id instanceof Response) return id;
-    const body = await parseBody(
-      request,
-      reconnectModelProviderAccountRequestSchema,
-      "Invalid provider account reconnect request"
-    );
-    if (body instanceof Response) return body;
-    const accounts = service(env, ctx);
-    return accountOperation(ctx, async () =>
-      json({
-        account: await withConfigOne(
-          env,
-          ctx,
-          await accounts.reconnect(id, body, ctx.principal.userId)
-        ),
-      })
-    );
-  })
+modelProviderAccountRoutes.post(
+  "/model-provider-accounts/:id/reconnect",
+  ACCOUNTS_MANAGE_SCOPED,
+  (c) =>
+    dispatch(c, async (request, env, params, ctx) => {
+      const manager = accountManager(ctx);
+      if (manager instanceof Response) return manager;
+      const id = accountId(params.id);
+      if (id instanceof Response) return id;
+      const target = await manageableAccount(ctx, manager, id);
+      if (target instanceof Response) return target;
+      const body = await parseBody(
+        request,
+        reconnectModelProviderAccountRequestSchema,
+        "Invalid provider account reconnect request"
+      );
+      if (body instanceof Response) return body;
+      const accounts = service(env, ctx);
+      return accountOperation(ctx, async () =>
+        json({
+          account: await withConfigOne(
+            env,
+            ctx,
+            await accounts.reconnect(id, body, ctx.principal.userId)
+          ),
+        })
+      );
+    })
 );
-modelProviderAccountRoutes.delete("/model-provider-accounts/:id", ACCOUNTS_MANAGE, (c) =>
+modelProviderAccountRoutes.delete("/model-provider-accounts/:id", ACCOUNTS_MANAGE_SCOPED, (c) =>
   dispatch(c, async (_request, env, params, ctx) => {
+    const manager = accountManager(ctx);
+    if (manager instanceof Response) return manager;
     const id = accountId(params.id);
     if (id instanceof Response) return id;
+    const target = await manageableAccount(ctx, manager, id);
+    if (target instanceof Response) return target;
     const accounts = service(env, ctx);
     return accountOperation(ctx, async () => {
       await accounts.archive(id, ctx.principal.userId);
@@ -562,9 +727,13 @@ modelProviderAccountRoutes.put("/model-provider-account-defaults/:provider", ACC
       if (!isKey && !subscriptionProviderIdSchema.safeParse(parsedProvider).success) {
         return error(`Default ${parsedProvider} connection was not found`, 404);
       }
-      await policy.validateConnection({ provider: parsedProvider }, body.providerAccountId, {
-        source: "Default",
-      });
+      // Naming the caller lets their own personal account fail as "must be shared" (409) rather
+      // than "not found"; another user's personal account still reads as missing.
+      await policy.validateConnection(
+        { provider: parsedProvider, actorUserId: ctx.principal.userId },
+        body.providerAccountId,
+        { source: "Default" }
+      );
       await defaults.set(parsedProvider, body.providerAccountId, ctx.principal.userId);
       return json({ default: await defaults.get(parsedProvider) });
     });
@@ -732,6 +901,13 @@ async function handleProviderAccessWork(
       "Provider delivers a stored provider secret; use the runtime-credential route",
       409
     );
+  }
+  // A personal account serves only sessions its owner owns.
+  const boundAccount = await new ModelProviderAccountStore(ctx.db).getById(
+    binding.providerAccountId
+  );
+  if (boundAccount && !(await sessionMayUseAccount(ctx.db, sessionId, boundAccount))) {
+    return error("Provider account not found", 404);
   }
   const broker = new ModelProviderAccountBroker(
     {

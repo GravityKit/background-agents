@@ -12,7 +12,12 @@ export const CHATGPT_DEVICE_AUTHORIZATION_SETTINGS_URL =
   "https://chatgpt.com/#settings/Security:~:text=Enable%20device%20code%20authorization%20for%20Codex";
 
 export type ProviderDeviceAuthorizationTarget =
-  | { provider: "openai" | "xai"; operation: "create" }
+  | {
+      provider: "openai" | "xai";
+      operation: "create";
+      /** Omitted: the server's default (shared for admins, personal for everyone else). */
+      visibility?: "shared" | "personal";
+    }
   | {
       provider: "openai" | "xai";
       operation: "reconnect";
@@ -58,7 +63,11 @@ export function ProviderDeviceAuthorizationDialog({
     useProviderDeviceAuthorization(
       target.provider,
       target.operation === "create"
-        ? { operation: "create", displayName: content.defaultDisplayName }
+        ? {
+            operation: "create",
+            displayName: content.defaultDisplayName,
+            ...(target.visibility ? { visibility: target.visibility } : {}),
+          }
         : { operation: "reconnect", providerAccountId: target.providerAccountId },
       onConnected
     );

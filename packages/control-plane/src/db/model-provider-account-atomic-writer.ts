@@ -11,7 +11,10 @@ import {
   ModelProviderAccountStore,
   serializeProviderAccountMetadata,
 } from "./model-provider-accounts";
-import type { ProviderAccountMetadata } from "@open-inspect/shared/types/provider-accounts";
+import type {
+  ProviderAccountMetadata,
+  ProviderAccountVisibility,
+} from "@open-inspect/shared/types/provider-accounts";
 import {
   ProviderCredentialStore,
   type CompleteProviderExchangeInput,
@@ -61,6 +64,9 @@ export interface CreateAccountWithCredentialInput {
   metadata?: ProviderAccountMetadata | null;
   actorId: string;
   now: number;
+  /** Defaults to shared; a personal account requires `ownerUserId`. */
+  visibility?: ProviderAccountVisibility;
+  ownerUserId?: string | null;
   credential: Pick<
     CredentialWriteInput,
     "credentialSchemaVersion" | "payload" | "accessTokenExpiresAt"
@@ -398,8 +404,8 @@ export class D1ModelProviderAccountAtomicWriter implements ModelProviderAccountA
         .prepare(
           `INSERT INTO model_provider_accounts
             (id, provider, display_name, external_account_id, status, created_by, updated_by,
-             last_verified_at, created_at, updated_at, metadata)
-           SELECT ?, ?, ?, ?, 'active', ?, ?, ?, ?, ?, ?
+             last_verified_at, created_at, updated_at, metadata, visibility, owner_user_id)
+           SELECT ?, ?, ?, ?, 'active', ?, ?, ?, ?, ?, ?, ?, ?
            WHERE EXISTS (${authorizationGuard})
              AND NOT EXISTS (SELECT 1 FROM model_provider_accounts
                WHERE provider = ? AND external_account_id = ? AND archived_at IS NULL)`
@@ -415,6 +421,8 @@ export class D1ModelProviderAccountAtomicWriter implements ModelProviderAccountA
           input.now,
           input.now,
           serializeProviderAccountMetadata(input.metadata),
+          input.authorization.accountVisibility,
+          input.authorization.accountVisibility === "personal" ? input.authorization.userId : null,
           ...guardValues,
           input.authorization.provider,
           input.externalAccountId

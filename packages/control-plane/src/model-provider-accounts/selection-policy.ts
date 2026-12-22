@@ -3,6 +3,7 @@ import type {
   ModelProviderAccount,
   ModelProviderAccountStore,
 } from "../db/model-provider-accounts";
+import { isProviderAccountUsableBy } from "./account-visibility";
 import type { ModelProviderId as CatalogProviderId } from "@open-inspect/shared/model-providers";
 import type { ModelProviderId } from "./provider-auth-contracts";
 import type { HarnessId } from "@open-inspect/shared/harnesses";
@@ -22,6 +23,12 @@ export interface ProviderAccountAdapterLookup {
 export interface ConnectionUseContext<P extends CatalogProviderId = CatalogProviderId> {
   provider: P;
   harness?: HarnessId;
+  /**
+   * The user the connection is used for: the session owner, the automation owner, or the person
+   * choosing a pin. A personal account is usable only when this is its owner; absent or null
+   * refuses every personal account (integration pins and defaults use shared accounts only).
+   */
+  actorUserId?: string | null;
 }
 
 /** The provider's stored API keys, by id only. */
@@ -119,11 +126,15 @@ export class ProviderAccountSelectionPolicy {
     source: ConnectionSource
   ): Promise<ModelProviderAccount> {
     this.assertIdShape(accountId, source);
-    return this.validateActiveAccount(context.provider, accountId, source);
+    return this.validateActiveAccount(context, accountId, source);
   }
 
-  validateSelection(provider: ModelProviderId, accountId: string): Promise<ModelProviderAccount> {
-    return this.validateAccountUse({ provider }, accountId, "Selected");
+  validateSelection(
+    provider: ModelProviderId,
+    accountId: string,
+    actorUserId: string | null = null
+  ): Promise<ModelProviderAccount> {
+    return this.validateAccountUse({ provider, actorUserId }, accountId, "Selected");
   }
 
   validateDefault(provider: ModelProviderId, accountId: string): Promise<ModelProviderAccount> {
@@ -140,10 +151,11 @@ export class ProviderAccountSelectionPolicy {
   }
 
   private async validateActiveAccount(
-    provider: ModelProviderId,
+    context: ConnectionUseContext<ModelProviderId>,
     providerAccountId: string,
     source: ConnectionSource
   ): Promise<ModelProviderAccount> {
+    const provider = context.provider;
     if (!this.adapters.get(provider)) {
       throw new ProviderAccountSelectionPolicyError(
         `${provider} provider account adapter is unavailable`,
@@ -152,7 +164,8 @@ export class ProviderAccountSelectionPolicy {
     }
 
     const account = await this.accounts.getById(providerAccountId);
-    if (!account) {
+    // Another user's personal account reads as missing, so its existence is not disclosed.
+    if (!account || !isProviderAccountUsableBy(account, context.actorUserId)) {
       throw new ProviderAccountSelectionPolicyError(
         `${source} ${provider} provider account was not found`,
         404
@@ -162,6 +175,13 @@ export class ProviderAccountSelectionPolicy {
       throw new ProviderAccountSelectionPolicyError(
         `${source} provider account does not belong to ${provider}`,
         400
+      );
+    }
+    // A default applies to everyone, so it must be shared even when its owner is the actor.
+    if (source === "Default" && (account.visibility ?? "shared") !== "shared") {
+      throw new ProviderAccountSelectionPolicyError(
+        `${source} ${provider} provider account must be shared`,
+        409
       );
     }
     if (providerAccountIneligibility(account, "active_use")) {

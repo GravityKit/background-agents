@@ -38,6 +38,11 @@ export interface ProviderAccountResolutionInput {
    * account the harness cannot use.
    */
   harness: HarnessId;
+  /**
+   * The user the session runs for (session or automation owner). A personal account is usable
+   * only when this is its owner; absent or null allows shared accounts only (fail closed).
+   */
+  actorUserId?: string | null;
 }
 
 /**
@@ -85,7 +90,7 @@ async function resolveProvider(
   }
   if (explicit?.mode === "provider_account") {
     const account = await policy.validateAccountUse(
-      { provider, harness: input.harness },
+      { provider, harness: input.harness, actorUserId: input.actorUserId },
       explicit.accountId,
       "Selected"
     );
@@ -116,7 +121,7 @@ async function resolveProvider(
   }
 
   const account = await policy.validateAccountUse(
-    { provider, harness: input.harness },
+    { provider, harness: input.harness, actorUserId: input.actorUserId },
     providerDefault.providerAccountId,
     "Default"
   );

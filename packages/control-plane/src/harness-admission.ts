@@ -256,10 +256,17 @@ export async function validateHarnessAutomationAuth(
   db: SqlDatabase,
   harness: HarnessId,
   model: string,
-  explicit: ModelProviderSelections
+  explicit: ModelProviderSelections,
+  /** The automation owner; a personal account pin is valid only for its owner. */
+  ownerUserId: string | null = null
 ): Promise<void> {
   if (getHarnessCapabilities(harness).selectionPolicy === "legacy_fallback") return;
-  const resolved = await resolveSessionProviderAuth(db, { harness, unattended: true, explicit });
+  const resolved = await resolveSessionProviderAuth(db, {
+    harness,
+    unattended: true,
+    explicit,
+    actorUserId: ownerUserId,
+  });
   const incompatible = checkHarnessCompatibility(
     harness,
     model,

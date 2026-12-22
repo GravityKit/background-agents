@@ -582,7 +582,7 @@ describe("AutomationLaunchAdmissionService", () => {
     deps.validateHarness.mockRejectedValue(error);
 
     expect(await service.resolveProviderAuth(automation)).toEqual({ error });
-    expect(deps.resolveProviderAuth).toHaveBeenCalledWith(automation.id, "codex");
+    expect(deps.resolveProviderAuth).toHaveBeenCalledWith(automation.id, "codex", "user-1");
     expect(deps.validateHarness).toHaveBeenCalledWith(
       { harness: "codex", model: automation.model, reasoningEffort: null },
       { openai: "api_key" }
