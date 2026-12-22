@@ -38,6 +38,8 @@ export const slackCallbackContextSchema = z.object({
   model: z.string(),
   reasoningEffort: z.string().optional(),
   reactionMessageTs: z.string().optional(),
+  /** True for a prompt sent in `!ask` mode: the completion post offers no "Create PR". */
+  askMode: z.boolean().optional(),
   /**
    * Set when the session belongs to an automation rather than an interactive
    * request. A thread follow-up completes through the same callback as an

@@ -51,6 +51,7 @@ import { clearBotIdentityCache } from "./bot-identity";
 import { clearLocalCache } from "./classifier/repos";
 import { clearEnvironmentsLocalCache } from "./classifier/environments";
 import { RepoClassifier } from "./classifier";
+import { ASK_MODE_INSTRUCTION } from "./messages/ask-mode";
 
 /** Build N numbered repos (acme/repo-001 …) for picker/suggestion tests. */
 function buildNumberedRepos(count: number) {
@@ -1284,6 +1285,43 @@ describe("POST /events", () => {
     expect(slackApiBodies(slackFetch, "chat.postMessage")).toContainEqual(
       expect.objectContaining({ text: "this session is no longer available from this channel" })
     );
+    slackFetch.mockRestore();
+  });
+
+  it("keeps a thread opened with !ask in ask mode and titles it without the flag", async () => {
+    const slackFetch = mockSlackFetch();
+    const env = makeSessionEnv([], { teamId: "team-a" });
+    const mention = async (text: string, ts: string, threadTs?: string) => {
+      const ctx = makeCtx();
+      await app.fetch(
+        slackEventRequest({
+          type: "app_mention",
+          text,
+          user: "U123",
+          channel: "C123",
+          ts,
+          ...(threadTs ? { thread_ts: threadTs } : {}),
+        }),
+        env,
+        ctx
+      );
+      await flushWaitUntil(ctx);
+    };
+
+    await mention("<@B123> !ask where is auth handled?", "111.222");
+    expect(startingStatusBodies(slackFetch)[0]).toEqual(
+      expect.objectContaining({ status: "processing", title: "where is auth handled?" })
+    );
+    await mention("<@B123> and logout?", "333.444", "111.222");
+
+    const prompts = promptFetchBodies(env.CONTROL_PLANE.fetch);
+    expect(prompts).toHaveLength(2);
+    for (const prompt of prompts) {
+      expect(prompt).toMatchObject({ callbackContext: { askMode: true } });
+      expect(String(prompt.content)).not.toContain("!ask");
+      expect(String(prompt.content).endsWith(ASK_MODE_INSTRUCTION)).toBe(true);
+    }
+
     slackFetch.mockRestore();
   });
 

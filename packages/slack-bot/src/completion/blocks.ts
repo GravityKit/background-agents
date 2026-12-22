@@ -135,7 +135,8 @@ export function buildCompletionBlocks(
     },
   ];
 
-  if (!hasPrArtifact && manualCreatePrUrl) {
+  // Ask mode answers read-only, so a manual branch is never an invitation to open a PR.
+  if (!context.askMode && !hasPrArtifact && manualCreatePrUrl) {
     actionElements.push({
       type: "button",
       text: { type: "plain_text", text: "Create PR" },

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseInlinePromptFlags } from "./inline-prompt-flags";
+import { hasInlinePromptOptions, parseInlinePromptFlags } from "./inline-prompt-flags";
 
 describe("parseInlinePromptFlags", () => {
   it("parses model and reasoning flags in either supported form", () => {
@@ -54,6 +54,60 @@ describe("parseInlinePromptFlags", () => {
     expect(parseInlinePromptFlags("!reasoning high !reasoning low fix it")).toEqual({
       ok: false,
       error: "The !reasoning flag can only be specified once.",
+    });
+  });
+
+  it("leaves !ask in the text unless mode flags are allowed", () => {
+    expect(parseInlinePromptFlags("!ask what does this do")).toEqual({
+      ok: true,
+      text: "!ask what does this do",
+      options: {},
+    });
+  });
+
+  describe("mode flags", () => {
+    const allow = { allowModeFlags: true };
+
+    it("parses !ask alongside value flags in any order", () => {
+      expect(
+        parseInlinePromptFlags("!ask !model gpt-5.6-sol where is auth handled?", allow)
+      ).toEqual({
+        ok: true,
+        text: "where is auth handled?",
+        options: { mode: "ask", model: "gpt-5.6-sol" },
+      });
+      expect(parseInlinePromptFlags("!reasoning low !ask why?", allow)).toEqual({
+        ok: true,
+        text: "why?",
+        options: { mode: "ask", reasoningEffort: "low" },
+      });
+    });
+
+    it("parses a bare !ask", () => {
+      expect(parseInlinePromptFlags("!ask", allow)).toEqual({
+        ok: true,
+        text: "",
+        options: { mode: "ask" },
+      });
+    });
+
+    it("does not treat longer words as mode flags", () => {
+      expect(parseInlinePromptFlags("!asking about it", allow)).toEqual({
+        ok: true,
+        text: "!asking about it",
+        options: {},
+      });
+    });
+
+    it("rejects a repeated !ask", () => {
+      expect(parseInlinePromptFlags("!ask !ask hi", allow)).toEqual({
+        ok: false,
+        error: "The !ask flag can only be specified once.",
+      });
+    });
+
+    it("does not count !ask as a model override", () => {
+      expect(hasInlinePromptOptions({ mode: "ask" })).toBe(false);
     });
   });
 });

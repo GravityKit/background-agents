@@ -128,6 +128,7 @@ export async function handleTargetSelection(
     unattributedPrompt,
     turnPlan,
     launchPlan,
+    askMode,
     classification,
   } = pendingData;
   if (selectedBy !== userId) {
@@ -300,6 +301,7 @@ export async function handleTargetSelection(
     contextImages,
     imageOnly,
     launchPlan: resolvedLaunchPlan,
+    askMode,
     launchSettings,
     startingStatus,
     // Newer records hold the request text itself; older ones hold the attributed prompt.

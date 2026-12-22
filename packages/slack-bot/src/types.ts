@@ -106,6 +106,8 @@ export interface ThreadSession {
   repoFullName: string;
   model: string;
   reasoningEffort?: string;
+  /** True when the thread was started with `!ask`; every follow-up stays in ask mode. */
+  askMode?: true;
   /** Unix timestamp of when the session was created. Used for debugging and observability. */
   createdAt: number;
   /**

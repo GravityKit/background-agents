@@ -92,6 +92,34 @@ describe("buildCompletionBlocks", () => {
     );
   });
 
+  it("omits the Create PR button for an ask-mode reply", () => {
+    const response: AgentResponse = {
+      ...BASE_RESPONSE,
+      artifacts: [
+        {
+          type: "branch",
+          url: "https://github.com/octocat/hello-world/pull/new/main...open-inspect%2Fsession-123",
+          label: "Branch: open-inspect/session-123",
+          metadata: {
+            mode: "manual_pr",
+            createPrUrl:
+              "https://github.com/octocat/hello-world/pull/new/main...open-inspect%2Fsession-123",
+          },
+        },
+      ],
+    };
+
+    const blocks = buildCompletionBlocks(
+      "session-123",
+      response,
+      { ...BASE_CONTEXT, askMode: true },
+      "https://app.openinspect.dev"
+    );
+    const actionElements = getActionElements(blocks);
+
+    expect(actionElements.map((element) => element.action_id)).toEqual(["view_session"]);
+  });
+
   it("does not add Create PR button when a PR artifact exists", () => {
     const response: AgentResponse = {
       ...BASE_RESPONSE,

@@ -17,6 +17,7 @@ const threadSessionSchema: z.ZodType<ThreadSession> = z.object({
   repoFullName: z.string().min(1),
   model: z.string().min(1),
   reasoningEffort: z.string().min(1).optional(),
+  askMode: z.literal(true).optional(),
   createdAt: z.number().finite().nonnegative(),
   lastPromptTs: z.string().min(1).optional(),
 });
@@ -228,7 +229,8 @@ export function buildThreadSession(
   model: string,
   reasoningEffort?: string,
   lastPromptTs?: string,
-  teamId?: string | null
+  teamId?: string | null,
+  askMode?: boolean
 ): ThreadSession {
   return {
     sessionId,
@@ -239,5 +241,6 @@ export function buildThreadSession(
     createdAt: Date.now(),
     lastPromptTs,
     ...(teamId !== undefined ? { teamId } : {}),
+    ...(askMode ? { askMode: true as const } : {}),
   };
 }

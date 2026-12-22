@@ -137,6 +137,17 @@ model, so the follow-up always runs.
 To continue a session that started from a DM, reply in the Slack thread created for that DM request.
 Sending a new top-level DM is treated as a new request and may start repository selection again.
 
+### Ask mode
+
+Start a request with `!ask` for a quick, read-only answer, such as
+`@Open-Inspect !ask where do we validate webhook signatures?`. The prompt is followed by a fixed
+instruction to answer from the repository, docs and tools, not to edit files, create branches or
+open pull requests, and to reply concisely with the answer first. The completion reply has no
+**Create PR** button. Every follow-up in the thread stays in ask mode; start a new thread for normal
+work. `!ask` only takes effect on the request that starts a session, and combines with `!model` and
+`!reasoning` at the start of the request. Ask mode is an instruction to the agent, not a permission
+boundary, and it uses the usual model selection unless `!model` is given.
+
 ### With image attachments
 
 Attach PNG, JPEG, WebP, or GIF images to a DM, a channel request that `@mentions` the bot, or an
@@ -344,7 +355,7 @@ thread stays solo for about 7 days after its session starts; after that, mention
 
 Open-Inspect keeps the Slack thread connected to the session for about 7 days. If you reply after
 that mapping expires, or if you reply outside the thread, the bot may start target selection again
-and create a new session.
+and create a new session. That new session is in ask mode only if the message starts with `!ask`.
 
 An existing mapping is not replaced merely because a follow-up fails. If the session is missing or
 no longer publishable in this channel, the bot reports that the thread is closed; start a new

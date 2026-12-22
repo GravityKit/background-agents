@@ -177,4 +177,21 @@ describe("thread session store", () => {
       expect(await lookupThreadSession(mocks.env, "C123", "111.222")).toBeNull();
     }
   });
+
+  it("keeps ask mode across a checkpoint write", async () => {
+    const asking = buildThreadSession(
+      "session-1",
+      { kind: "none" },
+      TEST_MODELS.default,
+      undefined,
+      "111.222",
+      undefined,
+      true
+    );
+    await storeThreadSession(mocks.env, "C123", "111.222", asking);
+    await advanceLastPromptTs(mocks.env, "C123", "111.222", "222.333");
+    expect(await lookupThreadSession(mocks.env, "C123", "111.222")).toEqual(
+      expect.objectContaining({ askMode: true, lastPromptTs: "222.333" })
+    );
+  });
 });

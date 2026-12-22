@@ -53,6 +53,8 @@ const pendingRequestDataSchema = z.object({
   threadContextSource: threadContextSourceSchema.optional(),
   /** Model settings the deferred launch should use, revalidated at launch. */
   launchPlan: sessionLaunchPlanSchema.optional(),
+  /** True when the request used `!ask`; the deferred launch starts in ask mode. */
+  askMode: z.boolean().optional(),
   /** Superseded by `launchPlan`; still read so in-flight records survive a deploy. */
   turnPlan: resolvedTurnPlanSchema.optional(),
   /** Classifier provenance retained until the user resolves clarification. */

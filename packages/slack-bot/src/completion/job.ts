@@ -4,6 +4,7 @@ const slackCompletionContextSchema = z.object({
   repoFullName: z.string(),
   model: z.string(),
   reasoningEffort: z.string().optional(),
+  askMode: z.boolean().optional(),
 });
 
 /**

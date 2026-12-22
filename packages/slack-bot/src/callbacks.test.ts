@@ -7,7 +7,8 @@ import { callbacksRouter } from "./callbacks";
 import { setAgentSessionStatusBestEffort } from "./activity-status";
 import { updateTurnProgress } from "./progress/progress-message";
 import { markCompletionPosted } from "./completion/delivery-ledger";
-import { slackCompletionDeliveryId } from "./completion/job";
+import { buildCompletionBlocks } from "./completion/blocks";
+import { slackCompletionDeliveryId, slackCompletionJobSchema } from "./completion/job";
 import { makeExecutionContext as makeCtx } from "./test-helpers";
 import type { Env } from "./types";
 import {
@@ -879,6 +880,61 @@ describe("POST /callbacks/complete", () => {
     expect(queued.deliveryId).toBe(slackCompletionDeliveryId("session-1", "message-1"));
     expect(queued).not.toHaveProperty("signature");
     expect(queued).not.toHaveProperty("extraTopLevel");
+  });
+
+  it("carries ask mode from the callback into the completion post", async () => {
+    const env = makeEnv();
+    const payload = await signPayload(
+      completeCallbackData({
+        context: {
+          source: "slack",
+          channel: "C123",
+          threadTs: "111.222",
+          repoFullName: "acme/app",
+          model: TEST_MODELS.default,
+          askMode: true,
+        },
+      })
+    );
+    const { response } = await postCallback("/callbacks/complete", payload, env);
+    expect(response.status).toBe(200);
+
+    const queued = slackCompletionJobSchema.parse(
+      vi.mocked(env.SLACK_COMPLETION_QUEUE.send).mock.calls[0]?.[0]
+    );
+    const blocks = buildCompletionBlocks(
+      queued.sessionId,
+      {
+        success: true,
+        textContent: "It lives in auth.ts.",
+        toolCalls: [],
+        artifacts: [
+          {
+            type: "branch",
+            url: "https://github.com/acme/app/pull/new/main...feature",
+            label: "Branch: feature",
+            metadata: {
+              mode: "manual_pr",
+              createPrUrl: "https://github.com/acme/app/pull/new/main...feature",
+            },
+          },
+        ],
+        mediaArtifacts: [],
+      },
+      {
+        source: "slack",
+        channel: queued.channel,
+        threadTs: queued.threadTs,
+        reactionMessageTs: queued.reactionMessageTs,
+        ...queued.context,
+      },
+      "https://app.example.com"
+    );
+    const actions = blocks.find((block) => block.type === "actions");
+    const ids = ((actions?.elements ?? []) as Array<{ action_id?: string }>).map(
+      (element) => element.action_id
+    );
+    expect(ids).toEqual(["view_session"]);
   });
 
   it("acknowledges a repeated completion without enqueueing a second job", async () => {
